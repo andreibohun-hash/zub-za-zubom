@@ -78,7 +78,12 @@ footer.fight #fight-hint{display:block}
 /* мастерская */
 .card.shop{text-align:left;padding:16px 14px}
 .card.shop h2{text-align:center} .card.shop .dustline{text-align:center}
-.shop h3{margin:12px 2px 6px;font-size:12px;letter-spacing:.1em;text-transform:uppercase;color:var(--muted)}
+.card h3{margin:12px 2px 6px;font-size:12px;letter-spacing:.1em;text-transform:uppercase;color:var(--muted);text-align:left}
+.combo{display:flex;align-items:center;gap:8px;padding:6px 8px;border-radius:12px;background:#00000038;margin-bottom:5px;border:2px solid #ffffff12;text-align:left}
+.combo.found{border-color:#7be08a66}
+.combo .ct{flex:none;width:50px;display:flex;justify-content:center;gap:1px} .combo .ct img{height:26px;display:block}
+.combo .tx{flex:1;min-width:0} .combo .tx b{display:block;font-size:14px} .combo .tx span{display:block;font-size:12px;color:var(--muted);line-height:1.25}
+.combo em{flex:none;font-style:normal;font-size:10px;font-weight:800;color:var(--ok);text-align:right;max-width:74px;line-height:1.15} .combo em.shop{color:var(--accent)}
 .item{display:flex;align-items:center;gap:10px;padding:7px 8px;border-radius:14px;background:#00000038;margin-bottom:6px;border:2px solid #ffffff12}
 .item.owned{border-color:#7be08a66}
 .item .ic{width:44px;height:46px;flex:none;display:flex;align-items:center;justify-content:center;position:relative;color:var(--accent)}
@@ -113,15 +118,15 @@ footer.fight #fight-hint{display:block}
 'use strict';
 /* ЯДРО */
 // ---------------------------------------------------------------------------
-// «Зуб за зубом». Диск с восемью гнёздами. Зубья кусают по очереди по часовой:
-// такт t — гнездо t % 8. Глыба (босс) — стопка слоёв снизу вверх, у слоя материал,
+// «Зуб за зубом». Диск с гнёздами (у рабочего их восемь, у особых пил — от шести до десяти).
+// Зубья кусают по очереди по часовой: такт t — гнездо t % N. Глыба (босс) — стопка слоёв снизу вверх, у слоя материал,
 // толщина (hp) и броня. Каждый такт глыба продавливает диск на шаг; дошла до
 // предела (limit тактов) раньше, чем кончилась толщина, — диск сломан.
 // Бой детерминирован: simFight(disc, boss) возвращает готовую ленту событий,
 // оболочка её только проигрывает. Тот же код исполняют sim.mjs и test.mjs.
 // ---------------------------------------------------------------------------
 const CFG = {
-  SLOTS: 8,                    // гнёзд на диске
+  SLOTS: 8,                    // гнёзд на рабочем диске (у особых пил своё число — DISCS[..].slots)
   MAX_LVL: 3,                  // предел уровня зуба (одинаковый зуб в гнездо = +1 уровень)
   LIVES: 2,                    // дисков на забег: первый сломанный даёт вторую попытку на той же глыбе
   STAGES: 11,                  // глыб в забеге, последняя — финальная
@@ -130,13 +135,19 @@ const CFG = {
   BRITTLE_MULT: 2,             // молот по хрупкому материалу
   BURN_TICKS: 4,               // сколько тактов горит после огненного зуба
   BURN_POW: 2,                 // урон горения за такт на уровень огненного зуба
+  FORCED_BURN_POW: 1,          // то же на негорючем материале (подожгли маслом или раскалённым гнездом): горит вполсилы
   OIL_TICKS: [0, 0, 2, 4],     // масло: следующий огонь поджигает и негорючее; на столько тактов дольше горит, по уровню масла
   HAMMER_BASE: 2,              // базовый урон молота на уровень (у остальных кусачих — 1)
   DRILL_BASE: 2,               // базовый урон сверла на уровень
-  BOOST_MAX_RUN: 3,            // разгон: +1 урон за каждый зуб подряд перед ним, но не больше стольких
+  BOOST_MAX_RUN: 4,            // разгон: +1 урон за каждый зуб подряд перед ним, но не больше стольких
+  RAM_RUN: 3,                  // с какой длины цепочки разгон считается связкой «Таран»
+  TWIN_BASE: 1,                // вилка: прибавка к каждому из двух укусов (укус = уровень + столько)
+  WEDGE_START: 1,              // клин: прибавка к первому укусу (укус = уровень × (1 + столько + сколько вырос))
   WEDGE_MAX_GROW: 3,           // клин: сколько раз может вырасти за бой (эхо клин не растит)
+  CRACK_MULT: 2,               // трещина глыбы: каждый укус зуба в золотом гнезде умножается на столько
+  SHARP_BONUS: 2,              // точёное гнездо диска: прибавка к каждому укусу зуба в нём
   // Толщина глыбы по этапам (умножается на hpK глыбы). Подобрано прогоном sim.mjs.
-  STAGE_HP: [30, 52, 72, 96, 122, 150, 180, 208, 232, 252, 390],
+  STAGE_HP: [21, 103, 119, 154, 202, 232, 297, 319, 401, 520, 715],
   START_DISC: [['steel', 0], ['hammer', 2]],   // стартовые зубья: [тип, гнездо]
   SMART_PASSES: 6,             // бот «умный»: проходов перебора перестановок
   // --- оболочка: тайминги боя, мс игрового времени ---
@@ -175,13 +186,13 @@ const TEETH = {
   hammer: { name: 'Молот',  from: 0, w: 9,  short: '2',      desc: 'Бьёт на 2. Хрупкое (лёд, камень, кристалл) колет вдвое.' },
   ice:    { name: 'Лёд',    from: 0, w: 9,  short: '→×3',    desc: 'Морозит: следующий укус втрое. Огонь сразу за ним растопит иней впустую.', setup: true },
   fire:   { name: 'Огонь',  from: 0, w: 9,  short: '4 такта', desc: 'Поджигает дерево на 4 такта. Лёд плавит втрое. Иней гасит пламя.' },
-  echo:   { name: 'Эхо',    from: 1, w: 7,  short: '↩',      desc: 'Бьёт как зуб перед ним, но в силу своего уровня.' },
-  twin:   { name: 'Вилка',  from: 2, w: 6,  short: '1+1',    desc: 'Кусает дважды по 1. Иней и точило усиливают оба укуса.' },
+  echo:   { name: 'Эхо',    from: 1, w: 7,  short: '↩',      desc: 'Повторяет укус зуба перед собой — вместе с инеем. Сила — по своему уровню.' },
+  twin:   { name: 'Вилка',  from: 2, w: 6,  short: '2+2',    desc: 'Кусает дважды по 2. Иней, точило и трещина усиливают оба укуса.' },
   whet:   { name: 'Точило', from: 2, w: 6,  short: '±+1',    desc: 'Сам не кусает: оба соседа бьют на 1 сильнее.', setup: true },
-  drill:  { name: 'Сверло', from: 3, w: 7,  short: '◎−1',    desc: 'Бьёт на 2 сквозь броню и щит. Каждый укус снимает 1 брони до конца боя.' },
-  wedge:  { name: 'Клин',   from: 3, w: 6,  short: '1,2,3…', desc: 'С каждым своим укусом бьёт на 1 сильнее, до 4.' },
-  boost:  { name: 'Разгон', from: 4, w: 6,  short: '+цепь',  desc: '+1 за каждый кусачий зуб подряд перед ним (до 3). Пустое гнездо, лёд, масло и точило рвут цепочку.' },
-  oil:    { name: 'Масло',  from: 4, w: 5,  short: '→огонь', desc: 'Следующий огонь подожжёт что угодно: камень, металл, кристалл. Выше уровень — дольше горит.', setup: true },
+  drill:  { name: 'Сверло', from: 3, w: 7,  short: '◎−1',    desc: 'Бьёт на 2 сквозь броню. Каждый укус снимает 1 брони до конца боя.' },
+  wedge:  { name: 'Клин',   from: 3, w: 6,  short: '2,3,4…', desc: 'Бьёт на 2, с каждым своим укусом — на 1 сильнее, до 5.' },
+  boost:  { name: 'Разгон', from: 4, w: 6,  short: '+цепь',  desc: '+1 за каждый кусачий зуб подряд перед ним (до 4). Пустое гнездо, лёд, масло и точило рвут цепочку.' },
+  oil:    { name: 'Масло',  from: 4, w: 5,  short: '→огонь', desc: 'Следующий огонь подожжёт и камень, и металл (вполсилы). Выше уровень — дольше горит.', setup: true },
 };
 const TOOTH_IDS = Object.keys(TEETH);
 
@@ -198,21 +209,22 @@ const MATS = {
 
 // Глыбы. segs — слои снизу вверх (share — доля толщины), hpK — множитель к STAGE_HP,
 // good — зубья-ответы: один из них всегда есть среди трёх предложений перед этой глыбой и помечен на карточке,
-// limit — тактов до черты, shields — сколько тактов из восьми закрыто щитом (номера — от сида),
+// limit — тактов до черты, cracks — сколько у глыбы трещин: столько гнёзд диска становятся золотыми,
+// укус зуба в золотом гнезде умножается на CFG.CRACK_MULT (номера гнёзд — от сида),
 // needs — глыба попадается в забеге, только если открыт хотя бы один из этих зубьев: без ответа её не взять умением.
 const BOSSES = {
-  stump:   { name: 'Дубовый пень', good: ['fire'],     segs: [{ mat: 'wood', share: 1 }], hpK: 1 },
-  hoop:    { name: 'Пень в обруче', good: ['fire'],    segs: [{ mat: 'wood', share: 1 }], hpK: 1.15, shields: 1 },
-  icecube: { name: 'Ледяная глыба', good: ['hammer', 'fire'],    segs: [{ mat: 'ice', share: 1 }], hpK: 0.83 },
-  tire:    { name: 'Покрышки', good: ['fire', 'ice'],         segs: [{ mat: 'rubber', share: 1 }], hpK: 1.3 },
-  idol:    { name: 'Каменный истукан', good: ['hammer', 'ice', 'drill'], segs: [{ mat: 'stone', share: 1, armor: 1 }], hpK: 0.8 },
-  frozen:  { name: 'Пень во льду', good: ['hammer', 'fire'],     segs: [{ mat: 'ice', share: 0.4 }, { mat: 'wood', share: 0.6 }], hpK: 0.8 },
-  barrel:  { name: 'Бочка смолы', good: ['fire'],      segs: [{ mat: 'resin', share: 1 }], hpK: 2.1, limit: 72 },
-  crystal: { name: 'Кристалл',         segs: [{ mat: 'crystal', share: 1 }], hpK: 0.8, shields: 3, limit: 56 },
-  safe:    { name: 'Сейф', good: ['drill', 'oil'], needs: ['drill', 'oil'],            segs: [{ mat: 'metal', share: 1, armor: 4 }], hpK: 0.55, shields: 2 },
-  crate:   { name: 'Ящик с сейфом', good: ['fire', 'drill', 'oil'], needs: ['drill', 'oil'],   segs: [{ mat: 'wood', share: 0.45 }, { mat: 'metal', share: 0.55, armor: 3 }], hpK: 1.0 },
-  golem:   { name: 'Гранитный голем', good: ['hammer', 'drill', 'ice'],  segs: [{ mat: 'stone', share: 1, armor: 2 }], hpK: 1.3, shields: 1 },
-  totem:   { name: 'Тотем', good: ['fire', 'hammer', 'drill'],            segs: [{ mat: 'wood', share: 0.3 }, { mat: 'stone', share: 0.35, armor: 1 }, { mat: 'metal', share: 0.35, armor: 3 }], hpK: 1, shields: 2, limit: 72 },
+  stump:   { name: 'Дубовый пень', good: ['fire'],     segs: [{ mat: 'wood', share: 1 }], hpK: 2 },
+  hoop:    { name: 'Пень в обруче', good: ['fire'],    segs: [{ mat: 'wood', share: 1 }], hpK: 1.68, cracks: 1 },
+  icecube: { name: 'Ледяная глыба', good: ['hammer', 'fire'],    segs: [{ mat: 'ice', share: 1 }], hpK: 0.84 },
+  tire:    { name: 'Покрышки', good: ['fire', 'ice'],         segs: [{ mat: 'rubber', share: 1 }], hpK: 1.26 },
+  idol:    { name: 'Каменный истукан', good: ['hammer', 'ice', 'drill'], segs: [{ mat: 'stone', share: 1, armor: 1 }], hpK: 0.54 },
+  frozen:  { name: 'Пень во льду', good: ['hammer', 'fire'],     segs: [{ mat: 'ice', share: 0.4 }, { mat: 'wood', share: 0.6 }], hpK: 1.08 },
+  barrel:  { name: 'Бочка смолы', good: ['fire'],      segs: [{ mat: 'resin', share: 1 }], hpK: 2.15, limit: 72 },
+  crystal: { name: 'Кристалл',         segs: [{ mat: 'crystal', share: 1 }], hpK: 1, cracks: 3, limit: 56 },
+  safe:    { name: 'Сейф', good: ['drill'], needs: ['drill'],            segs: [{ mat: 'metal', share: 1, armor: 4 }], hpK: 0.58, cracks: 2 },
+  crate:   { name: 'Ящик с сейфом', good: ['fire', 'drill'], needs: ['drill'],   segs: [{ mat: 'wood', share: 0.45 }, { mat: 'metal', share: 0.55, armor: 3 }], hpK: 0.6 },
+  golem:   { name: 'Гранитный голем', good: ['hammer', 'drill', 'ice'],  segs: [{ mat: 'stone', share: 1, armor: 2 }], hpK: 0.93, cracks: 1 },
+  totem:   { name: 'Тотем', good: ['fire', 'hammer', 'drill'],            segs: [{ mat: 'wood', share: 0.3 }, { mat: 'stone', share: 0.35, armor: 1 }, { mat: 'metal', share: 0.35, armor: 3 }], hpK: 0.78, cracks: 2, limit: 72 },
 };
 // Из чего выбирается глыба этапа (без повторов в забеге, пока есть из чего выбирать).
 const STAGE_POOL = [
@@ -228,30 +240,37 @@ const STAGE_POOL = [
   ['golem', 'safe', 'crate'],
   ['totem'],
 ];
-// Диски. Гнёзд всегда восемь; у особых дисков часть гнёзд с правилом, а часть запаяна (плата за правило).
-// double — зуб в гнезде кусает дважды за такт; cold — после зуба в гнезде глыба покрывается инеем (как лёд 1 ур.,
-// а пламя гасит); sealed — в гнездо ничего не поставить.
+// Пилы (диски). У каждой одно свойство, которое меняет задачу расстановки:
+// slots — число гнёзд; до красной черты у любой пилы одно и то же число оборотов (см. fightLimit), rot — сколько оборотов сверх того;
+// double — зуб в гнезде кусает дважды за такт; cold — после зуба в гнезде глыба покрывается инеем (как лёд 1 ур., пламя гасит);
+// hot — после зуба в гнезде глыба загорается, даже негорючая (сила — как у огня уровня этого зуба; иней гасит);
+// sharp — зуб в гнезде бьёт на CFG.SHARP_BONUS сильнее.
 const DISCS = {
-  classic: { name: 'Рабочий',    cost: 0,   desc: 'Восемь гнёзд, без хитростей.' },
-  twin:    { name: 'Двужальный', cost: 120, double: [0], sealed: [6, 7], desc: 'Зуб в гнезде 1 кусает дважды. Гнёзда 7 и 8 запаяны.' },
-  frost:   { name: 'Морозный',   cost: 160, cold: [4], sealed: [7], desc: 'После зуба в гнезде 5 — иней: следующий укус втрое. Пламя он гасит. Гнездо 8 запаяно.' },
+  classic: { name: 'Рабочая',    cost: 0,   slots: 8,  desc: 'Восемь гнёзд, без хитростей.' },
+  twin:    { name: 'Двужальная', cost: 80, slots: 7,  double: [0], desc: 'Зуб в первом гнезде кусает дважды. Гнёзд семь.' },
+  frost:   { name: 'Морозная',   cost: 140, slots: 8,  cold: [4], desc: 'После зуба в синем гнезде — иней: следующий укус втрое. Пламя он гасит.' },
+  forge:   { name: 'Горн',       cost: 140, slots: 7,  hot: [2], desc: 'После зуба в красном гнезде глыба тлеет 4 такта — даже камень и металл. Гнёзд семь.' },
+  sharp:   { name: 'Точёная',    cost: 160, slots: 7,  sharp: [1, 5], desc: 'Два точёных гнезда: зуб в них бьёт на 2 сильнее. Гнёзд семь.' },
+  top:     { name: 'Юла',        cost: 160, slots: 6,  rot: 1, desc: 'Шесть гнёзд, зато на оборот больше до красной черты.' },
+  wheel:   { name: 'Колесо',     cost: 180, slots: 10, rot: 1, desc: 'Десять гнёзд — место для длинных связок — и лишний оборот до красной черты.' },
 };
 function discKind(disc){ return DISCS[disc.kind] || DISCS.classic; }
-function sealedSlot(disc, s){ const K = discKind(disc); return !!K.sealed && K.sealed.indexOf(s) >= 0; }
-function discFull(disc){ for (let s = 0; s < CFG.SLOTS; s++) if (!disc[s] && !sealedSlot(disc, s)) return false; return true; }
+// Сколько тактов до красной черты: у глыбы предел задан для восьми гнёзд (64 такта — 8 оборотов), пересчитывается в обороты этой пилы.
+function fightLimit(disc, boss){ return Math.round(boss.limit / CFG.SLOTS * disc.length) + (discKind(disc).rot || 0) * disc.length; }
+function discFull(disc){ for (let s = 0; s < disc.length; s++) if (!disc[s]) return false; return true; }
 
 // Мета между забегами: за каждую распиленную глыбу — опилки, на них в мастерской открываются зубья, улучшения забега и диски.
 // Мета даёт варианты, а не цифры: урон зубьев и толщина глыб от неё не меняются.
 const META = {
   BASE_TEETH: ['steel', 'hammer', 'ice', 'fire', 'echo', 'whet'],     // открыты с самого начала; точило — чтобы место на круге решало с первого забега
-  TEETH_COST: { twin: 30, wedge: 45, drill: 60, boost: 80, oil: 100 },
+  TEETH_COST: { twin: 30, wedge: 40, drill: 50, boost: 60, oil: 70 },
   PERKS: {
-    reroll: { name: 'Другая тройка', cost: 50,  desc: 'Раз за забег можно заменить предложенные зубья.' },
-    fourth: { name: 'Четвёртый зуб', cost: 120, desc: 'Перед глыбой выбираешь из четырёх зубьев, а не из трёх.' },
-    spare:  { name: 'Третий диск',   cost: 150, desc: 'Ещё один запасной диск на забег.' },
+    reroll: { name: 'Другая тройка', cost: 40,  desc: 'Раз за забег можно заменить предложенные зубья.' },
+    fourth: { name: 'Четвёртый зуб', cost: 100, desc: 'Перед глыбой выбираешь из четырёх зубьев, а не из трёх.' },
+    spare:  { name: 'Третий диск',   cost: 50, desc: 'Ещё один запасной диск на забег.' },
   },
-  DUST_BASE: 5,                // опилок за глыбу первого этапа
-  DUST_STAGE: 2,               // и на столько больше за каждый следующий этап
+  DUST_BASE: 8,                // опилок за глыбу первого этапа
+  DUST_STAGE: 3,               // и на столько больше за каждый следующий этап
   DUST_WIN: 40,                // премия за финальную глыбу
 };
 function newMeta(){ return { dust: 0, total: 0, teeth: [], perks: [], discs: [], disc: 'classic' }; }
@@ -290,27 +309,28 @@ function metaSelectDisc(meta, id){
 function metaEarn(meta, dust){ const n = fixMeta(meta); n.dust += dust; n.total += dust; return n; }
 function metaRunOpt(meta){ return { unlocked: metaUnlocked(meta), perks: meta.perks.slice(), disc: meta.disc }; }
 
-// Обучающий забег (первый): две первые глыбы и первое предложение заданы.
-// hp — своя толщина: вторая глыба должна прощать любой выбор зуба.
-const TUTORIAL = { bosses: [{ id: 'stump' }, { id: 'hoop', shields: [2], hp: 44 }], offers: [['ice']] };
+// Обучающий забег (первый): две первые глыбы и предложения перед ними заданы — рука подводит к трём связкам:
+// «Ледокол» (лёд перед молотом), «Разлом» (молот в золотое гнездо), «Эхо» (эхо сразу за молотом).
+// slots — куда рука ведёт предложенный зуб; hp — своя толщина второй глыбы: ровно под три связки.
+const TUTORIAL = { bosses: [{ id: 'stump' }, { id: 'hoop', cracks: [4], hp: 110 }], offers: [['ice'], ['echo']], slots: [1, 5] };
 
-function mkBoss(id, stage, rnd, fixedShields, sealed){
-  const B = BOSSES[id];
+function mkBoss(id, stage, rnd, fixedCracks, nSlots){
+  const B = BOSSES[id], n = nSlots || CFG.SLOTS;
   const hp = Math.round(CFG.STAGE_HP[stage] * (B.hpK || 1));
   const segs = B.segs.map(s => ({ mat: s.mat, armor: s.armor || 0, hp: Math.max(1, Math.round(hp * s.share)) }));
-  let shields = [];
-  if (fixedShields) shields = fixedShields.slice();
-  else if (B.shields){
-    const idx = []; for (let i = 0; i < CFG.SLOTS; i++) if (!sealed || sealed.indexOf(i) < 0) idx.push(i);   // скоба на запаянном гнезде была бы подарком
+  let cracks = [];
+  if (fixedCracks) cracks = fixedCracks.filter(c => c < n);
+  else if (B.cracks){
+    const idx = []; for (let i = 0; i < n; i++) idx.push(i);
     for (let i = idx.length - 1; i > 0; i--){ const j = Math.floor(rnd() * (i + 1)); const tmp = idx[i]; idx[i] = idx[j]; idx[j] = tmp; }
-    shields = idx.slice(0, B.shields).sort((a, b) => a - b);
+    cracks = idx.slice(0, B.cracks).sort((a, b) => a - b);
   }
-  return { id, name: B.name, stage, good: B.good || [], segs, hp: segs.reduce((a, s) => a + s.hp, 0), limit: B.limit || CFG.LIMIT, shields };
+  return { id, name: B.name, stage, good: B.good || [], segs, hp: segs.reduce((a, s) => a + s.hp, 0), limit: B.limit || CFG.LIMIT, cracks };
 }
 
 // Кусачие зубья подряд перед гнездом (для «Разгона»): пустое гнездо и зубья-настройки (лёд, масло, точило) рвут цепочку.
 function runBefore(disc, slot){
-  const N = CFG.SLOTS; let n = 0;
+  const N = disc.length; let n = 0;
   for (let k = 1; k < N; k++){ const x = disc[(slot - k + N * 2) % N]; if (x && !TEETH[x.type].setup) n++; else break; }
   return n;
 }
@@ -318,12 +338,13 @@ function runBefore(disc, slot){
 // Бой. opt.noEvents — без ленты (для ботов), opt.infinite — бесконечная толщина, opt.ticks — сколько тактов считать.
 function simFight(disc, boss, opt){
   opt = opt || {};
-  const N = CFG.SLOTS, want = !opt.noEvents, K = discKind(disc);
+  const N = disc.length, want = !opt.noEvents, K = discKind(disc), cracks = boss.cracks || [];
   const segs = boss.segs.map(s => ({ mat: s.mat, armor: s.armor, hp: opt.infinite ? 1e9 : s.hp }));
   let si = 0, hpLeft = 0; for (const s of segs) hpLeft += s.hp;
-  const hp0 = hpLeft, maxTicks = opt.ticks || boss.limit;
+  const hp0 = hpLeft, maxTicks = opt.ticks || fightLimit(disc, boss);
   const st = { frozen: 0, burnLeft: 0, burnPow: 0, oil: 0 };
   const grown = new Array(N).fill(0);                 // сколько раз клин в гнезде уже укусил
+  const usedFrost = new Array(N).fill(0);             // с каким множителем инея укусил зуб в гнезде в последний раз (эхо повторяет)
   const flat = new Array(N).fill(0);                  // прибавка от точил-соседей
   for (let i = 0; i < N; i++){
     const a = disc[(i + N - 1) % N], b = disc[(i + 1) % N];
@@ -350,8 +371,18 @@ function simFight(disc, boss, opt){
     }
   }
 
+  // Поджог силой огня уровня lvl. any — горит и негорючее (раскалённое гнездо «Горна»); масло даёт то же и продлевает.
+  function ignite(lvl, any){
+    const M2 = MATS[segs[si].mat];
+    if (M2.noBurn || !(M2.flammable || st.oil || any)) return false;
+    st.burnPow = (M2.flammable && !any ? CFG.BURN_POW : CFG.FORCED_BURN_POW) * lvl * (M2.burnMult || 1);   // сила пламени — от последнего огня
+    st.burnLeft = CFG.BURN_TICKS + CFG.OIL_TICKS[st.oil];
+    act('ignite', { pow: st.burnPow, ticks: st.burnLeft, oil: st.oil > 0, hot: !!any });
+    st.oil = 0;
+    return true;
+  }
   // Удар зуба типа tp уровня lvl на такте гнезда slot. wslot — чьё гнездо (для эха: гнездо повторяемого зуба).
-  function strike(tp, lvl, slot, wslot){
+  function strike(tp, lvl, slot, wslot, efrost){
     if (tp === 'ice'){
       const M = MATS[segs[si].mat];
       if (M.noFreeze) return act('fizz', { why: 'noFreeze' });
@@ -361,7 +392,7 @@ function simFight(disc, boss, opt){
     }
     if (tp === 'oil'){ st.oil = Math.max(st.oil, lvl); return act('oil', { lvl: st.oil }); }
     if (tp === 'whet') return;
-    const shielded = boss.shields.indexOf(slot) >= 0;
+    const cracked = cracks.indexOf(slot) >= 0, sharp = K.sharp && K.sharp.indexOf(slot) >= 0 ? CFG.SHARP_BONUS : 0;
     const hits = tp === 'twin' ? 2 : 1;
     let frostUsed = false;
     for (let h = 0; h < hits && hpLeft > 0; h++){
@@ -370,10 +401,10 @@ function simFight(disc, boss, opt){
       if (tp === 'hammer') base = CFG.HAMMER_BASE * lvl;
       else if (tp === 'drill') base = CFG.DRILL_BASE * lvl;
       else if (tp === 'boost') base = lvl * (1 + Math.min(CFG.BOOST_MAX_RUN, runBefore(disc, wslot)));
-      else if (tp === 'wedge') base = lvl * (1 + grown[wslot]);
-      base += flat[slot];
+      else if (tp === 'wedge') base = lvl * (1 + CFG.WEDGE_START + grown[wslot]);
+      else if (tp === 'twin') base = lvl + CFG.TWIN_BASE;
+      base += flat[slot] + sharp;
       const pierce = tp === 'drill';
-      if (shielded && !pierce){ act('block', { tp }); continue; }
       if (tp === 'hammer' && M.bouncy && !st.frozen){ act('bounce', { tp }); continue; }
       let mult = 1, frost = 0, brittle = false, melt = false, steam = false;
       if (tp === 'hammer' && M.brittle){ mult *= CFG.BRITTLE_MULT; brittle = true; }
@@ -382,22 +413,17 @@ function simFight(disc, boss, opt){
         else if (M.fireMult){ mult *= M.fireMult; melt = true; }
       }
       if (st.frozen){ frost = st.frozen; mult *= frost; frostUsed = true; }
+      else if (efrost && !steam){ mult *= efrost; }                  // эхо сразу за зубом повторяет укус вместе с инеем
+      if (cracked) mult *= CFG.CRACK_MULT;
       let dmg = base * mult, absorbed = 0;
       if (!pierce && seg.armor){ absorbed = Math.min(dmg, seg.armor); dmg -= absorbed; }
-      act('bite', { tp, dmg, base, mult, frost, brittle, melt, steam, pierce: pierce && (seg.armor > 0 || shielded), absorbed, bonus: flat[slot], mat: seg.mat, hit: h });
+      act('bite', { tp, dmg, base, mult, frost, efrost: !frost && efrost && !steam ? efrost : 0, brittle, melt, steam, pierce: pierce && seg.armor > 0, absorbed, bonus: flat[slot], sharp, crack: cracked, mat: seg.mat, hit: h });
       if (tp === 'drill' && seg.armor > 0){ seg.armor = Math.max(0, seg.armor - lvl); act('shred', { armor: seg.armor }); }
       deal(dmg);
       if (tp === 'wedge' && slot === wslot && grown[wslot] < CFG.WEDGE_MAX_GROW) grown[wslot]++;
-      if (tp === 'fire' && !steam && hpLeft > 0){
-        const M2 = MATS[segs[si].mat];
-        if ((M2.flammable || st.oil) && !M2.noBurn){
-          st.burnPow = CFG.BURN_POW * lvl * (M2.burnMult || 1);          // сила пламени — от последнего огня
-          st.burnLeft = CFG.BURN_TICKS + CFG.OIL_TICKS[st.oil];
-          act('ignite', { pow: st.burnPow, ticks: st.burnLeft, oil: st.oil > 0 });
-          st.oil = 0;
-        }
-      }
+      if (tp === 'fire' && !steam && hpLeft > 0 && !ignite(lvl, false)) act('noburn');
     }
+    usedFrost[slot] = frostUsed ? st.frozen : 0;       // запомнить для эха
     if (frostUsed) st.frozen = 0;                      // иней тратится после всего зуба: у вилки морозные оба укуса
   }
 
@@ -418,10 +444,13 @@ function simFight(disc, boss, opt){
         let p = slot, k = 0, tgt = null;
         do { p = (p + N - 1) % N; k++; tgt = disc[p]; } while (tgt && tgt.type === 'echo' && k < N);
         if (!tgt || tgt.type === 'echo' || tgt.type === 'whet') act('fizz', { why: 'echo' });
-        else { act('echo', { of: tgt.type, from: p }); strike(tgt.type, tooth.lvl, slot, p); }    // тип — чужой, уровень — свой
+        else { act('echo', { of: tgt.type, from: p }); strike(tgt.type, tooth.lvl, slot, p, k === 1 ? usedFrost[p] : 0); }    // тип — чужой, уровень — свой; иней — только первому эху
       } else strike(tooth.type, tooth.lvl, slot, slot);
     }
     if (tooth && hpLeft > 0 && K.cold && K.cold.indexOf(slot) >= 0) strike('ice', 1, slot, slot);   // холодное гнездо: иней после зуба
+    if (tooth && hpLeft > 0 && K.hot && K.hot.indexOf(slot) >= 0){                                  // раскалённое гнездо: поджог после зуба
+      if (st.frozen){ st.frozen = 0; act('steam', { lost: 'frost' }); } else if (!ignite(tooth.lvl, true)) act('fizz', { why: 'noBurn' });
+    }
     t++;
     if (want) events.push({ t: t - 1, slot, type: tooth ? tooth.type : null, lvl: tooth ? tooth.lvl : 0, acts,
       hp: hpLeft, si: Math.min(si, segs.length - 1), armor: segs[Math.min(si, segs.length - 1)].armor, press: t, frozen: st.frozen, burnLeft: st.burnLeft, burnPow: st.burnPow, oil: st.oil });
@@ -431,21 +460,121 @@ function simFight(disc, boss, opt){
 
 // Один установившийся оборот (второй по счёту, бесконечная толщина первого слоя) — для подсветки связок при сборке.
 function probeRotation(disc, boss){
-  const r = simFight(disc, boss, { infinite: true, ticks: CFG.SLOTS * 2 });
-  return r.events.slice(CFG.SLOTS);
+  const r = simFight(disc, boss, { infinite: true, ticks: disc.length * 2 });
+  return r.events.slice(disc.length);
 }
 // Средний урон за оборот в установившемся режиме по нижнему слою (для аудита и ботов).
 function steadyDpr(disc, boss){
-  const r = simFight(disc, boss, { infinite: true, ticks: CFG.SLOTS * 4, noEvents: true });
+  const r = simFight(disc, boss, { infinite: true, ticks: disc.length * 4, noEvents: true });
   return (r.rotDmg[1] || 0) / 1 * 0.34 + (r.rotDmg[2] || 0) * 0.33 + (r.rotDmg[3] || 0) * 0.33;
 }
 
+// --- язык значков: слабости и отказы ---
+// Отношение зуба к слою глыбы: 'weak' — слабость слоя (значок на зелёной табличке), 'immune' — не берёт (перечёркнут), '' — обычно.
+function affinity(tp, seg){
+  const M = MATS[seg.mat];
+  if (tp === 'hammer') return M.bouncy ? 'immune' : M.brittle ? 'weak' : '';
+  if (tp === 'fire') return M.flammable || M.fireMult ? 'weak' : 'immune';
+  if (tp === 'ice') return M.noFreeze ? 'immune' : '';
+  if (tp === 'drill') return seg.armor > 0 ? 'weak' : '';
+  return '';
+}
+// Табличка слоя: чем брать, что не берёт и броня.
+function segPlaque(seg){
+  const weak = [], immune = [];
+  for (const tp of TOOTH_IDS){ const a = affinity(tp, seg); if (a === 'weak') weak.push(tp); else if (a === 'immune') immune.push(tp); }
+  return { weak, immune, armor: seg.armor };
+}
+// Зуб против всей глыбы: 'weak' — слабость хотя бы одного слоя, 'immune' — не берёт ни один слой.
+function bossAffinity(tp, boss){
+  let w = false, im = true;
+  for (const s of boss.segs){ const a = affinity(tp, s); if (a === 'weak') w = true; if (a !== 'immune') im = false; }
+  return w ? 'weak' : im ? 'immune' : '';
+}
+
+// --- связки ---
+// teeth — зубья для картинки связки (по порядку укусов), fam — семейство (для счёта «разных» связок), needs — зуб из мастерской.
+const COMBOS = {
+  frost:   { name: 'Ледокол',       fam: 'ice',   teeth: ['ice', 'hammer'],  desc: 'Лёд перед молотом: удар втрое.' },
+  chill:   { name: 'Иней',          fam: 'ice',   teeth: ['ice', 'steel'],   desc: 'Лёд перед любым кусачим зубом: укус втрое.' },
+  icefork: { name: 'Ледяная вилка', fam: 'ice',   teeth: ['ice', 'twin'],    desc: 'Лёд перед вилкой: оба укуса втрое.', needs: 'twin' },
+  echo:    { name: 'Эхо',           fam: 'echo',  teeth: ['hammer', 'echo'], desc: 'Эхо сразу за зубом повторяет его укус.' },
+  split:   { name: 'Раскол',        fam: 'echo',  teeth: ['wedge', 'echo'],  desc: 'Эхо за клином бьёт выросшим клином.', needs: 'wedge' },
+  whet:    { name: 'Заточка',       fam: 'whet',  teeth: ['whet', 'steel'],  desc: 'Точило рядом с кусачим зубом: укус сильнее.' },
+  razor:   { name: 'Бритва',        fam: 'whet',  teeth: ['whet', 'twin'],   desc: 'Точило рядом с вилкой: сильнее оба укуса.', needs: 'twin' },
+  bonfire: { name: 'Костёр',        fam: 'fire',  teeth: ['fire', 'fire'],   desc: 'Два огня через полкруга: пламя не гаснет весь оборот.' },
+  crack:   { name: 'В трещину',     fam: 'crack', teeth: ['hammer'],         desc: 'Кусачий зуб в золотом гнезде: укус вдвое.' },
+  rift:    { name: 'Разлом',        fam: 'crack', teeth: ['ice', 'hammer'],  desc: 'Лёд перед зубом в золотом гнезде: укус вшестеро.' },
+  oilfire: { name: 'Поджог',        fam: 'oil',   teeth: ['oil', 'fire'],    desc: 'Масло перед огнём: горит даже камень и металл.', needs: 'oil' },
+  ram:     { name: 'Таран',         fam: 'boost', teeth: ['steel', 'steel', 'steel', 'boost'], desc: 'Три и больше кусачих зубьев подряд перед разгоном: он бьёт вчетверо и сильнее.', needs: 'boost' },
+  bore:    { name: 'Бурав',         fam: 'drill', teeth: ['drill', 'hammer'], desc: 'Сверло снимает броню — зубья за ним бьют в полную силу.', needs: 'drill' },
+};
+const COMBO_IDS = Object.keys(COMBOS);
+
+// Разбор диска против глыбы: честный прогон ядра (два оборота по нижнему слою, смотрим второй — установившийся).
+// slot[i]: dmg — укусы зуба за оборот, burn — сколько догорит от его поджога, bad — почему укус пропал
+// ('steam' | 'bounce' | 'fizz' | 'armor'), aff — 'weak' (сработала слабость глыбы) | 'immune' (свойство не сработало),
+// frost — множитель инея, plus — прибавка точила, crack — укус в трещину, run — длина цепочки разгона.
+// combos — сработавшие связки { id, slots, at, key }; anti — пары, погасившие друг друга (пар); total — урон за оборот.
+function analyzeDisc(disc, boss){
+  const N = disc.length, res = simFight(disc, boss, { infinite: true, ticks: N * 2 });
+  const slot = [], all = [], seen = {}, fires = [];
+  for (let i = 0; i < N; i++) slot.push({ dmg: 0, burn: 0, bad: '', aff: '', frost: 0, plus: 0, crack: false, run: 0 });
+  const add = (id, slots, at) => { const key = id + ':' + slots.join('-'); if (!seen[key]){ seen[key] = 1; all.push({ id, slots, at, key }); } };
+  let freezeSrc = -1, fireSrc = -1, oilSrc = -1, burnTicks = 0;
+  for (const e of res.events){
+    const steady = e.t >= N, S = slot[e.slot]; let frostHit = false;
+    for (const a of e.acts){
+      if (a.k === 'freeze') freezeSrc = e.slot;
+      else if (a.k === 'oil') oilSrc = e.slot;
+      else if (a.k === 'burn'){ if (steady){ burnTicks++; if (fireSrc >= 0) slot[fireSrc].burn += a.dmg; } }
+      else if (a.k === 'ignite'){
+        fireSrc = e.slot;
+        if (steady){ if (fires.indexOf(e.slot) < 0) fires.push(e.slot); S.aff = 'weak'; if (a.oil && oilSrc >= 0) add('oilfire', [oilSrc, e.slot], e.slot); }
+      }
+      else if (a.k === 'steam'){ if (steady){ S.bad = 'steam'; add('steam', [a.lost === 'frost' ? freezeSrc : fireSrc, e.slot], e.slot); } if (a.lost === 'frost') freezeSrc = -1; }
+      else if (a.k === 'echo'){ if (steady) add(a.of === 'wedge' ? 'split' : 'echo', [a.from, e.slot], e.slot); }
+      else if (a.k === 'bounce' || a.k === 'fizz'){ if (steady && !S.bad) S.bad = a.k; }
+      else if (a.k === 'noburn'){ if (steady && !S.aff) S.aff = 'immune'; }
+      else if (a.k === 'bite'){
+        if (a.steam){ if (steady){ S.bad = 'steam'; add('steam', [freezeSrc, e.slot], e.slot); } freezeSrc = -1; }
+        if (a.frost) frostHit = true;
+        if (!steady) continue;
+        S.dmg += a.dmg;
+        if (a.dmg === 0 && a.absorbed > 0 && !S.bad) S.bad = 'armor';
+        if (a.brittle || a.melt || a.pierce) S.aff = 'weak';
+        if (a.hit > 0 || a.dmg <= 0) continue;
+        if (a.bonus > 0){
+          S.plus = a.bonus;
+          for (const j of [(e.slot + N - 1) % N, (e.slot + 1) % N]) if (disc[j] && disc[j].type === 'whet') add(disc[e.slot].type === 'twin' ? 'razor' : 'whet', [j, e.slot], e.slot);
+        }
+        if (a.crack) S.crack = true;
+        if (a.efrost) S.frost = a.efrost;
+        if (a.frost){ S.frost = a.frost; add(a.crack ? 'rift' : a.tp === 'hammer' ? 'frost' : a.tp === 'twin' ? 'icefork' : 'chill', [freezeSrc, e.slot], e.slot); }
+        else if (a.crack) add('crack', [e.slot], e.slot);
+      }
+    }
+    if (frostHit) freezeSrc = -1;
+  }
+  if (burnTicks >= N && fires.length) add('bonfire', fires.slice().sort((a, b) => a - b), fires[0]);
+  for (let i = 0; i < N; i++){
+    const t = disc[i]; if (!t) continue;
+    if (t.type === 'boost'){
+      slot[i].run = Math.min(CFG.BOOST_MAX_RUN, runBefore(disc, i));
+      if (slot[i].run >= CFG.RAM_RUN && slot[i].dmg > 0){ const sl = []; for (let k = slot[i].run; k >= 0; k--) sl.push((i - k + N) % N); add('ram', sl, i); }
+    }
+    if (t.type === 'drill' && boss.segs[0].armor > 0 && slot[i].dmg > 0)
+      for (let k = 1; k < N; k++){ const j = (i + k) % N, x = disc[j]; if (x && x.type !== 'drill' && slot[j].dmg > 0){ add('bore', [i, j], j); break; } }
+  }
+  return { slot, combos: all.filter(c => c.id !== 'steam'), anti: all.filter(c => c.id === 'steam'), total: res.rotDmg[1] || 0 };
+}
+
 // --- забег ---
-function emptyDisc(kind){ const d = new Array(CFG.SLOTS).fill(null); for (const [tp, sl] of CFG.START_DISC) d[sl] = { type: tp, lvl: 1 }; if (kind && kind !== 'classic' && DISCS[kind]) d.kind = kind; return d; }
+function emptyDisc(kind){ const d = new Array((DISCS[kind] || DISCS.classic).slots).fill(null); for (const [tp, sl] of CFG.START_DISC) d[sl] = { type: tp, lvl: 1 }; if (kind && kind !== 'classic' && DISCS[kind]) d.kind = kind; return d; }
 function cloneDisc(d){ const n = d.map(x => x ? { type: x.type, lvl: x.lvl } : null); if (d.kind) n.kind = d.kind; return n; }
 
 function bossOpen(id, unlocked){ const nd = BOSSES[id].needs; return !nd || !unlocked || nd.some(t => unlocked.indexOf(t) >= 0); }
-function genBosses(seed, tutorial, sealed, unlocked){
+function genBosses(seed, tutorial, nSlots, unlocked){
   const rnd = mulberry32(mixSeed(seed, 11, 0)), used = {}, out = [];
   for (let s = 0; s < CFG.STAGES; s++){
     const fixed = tutorial && TUTORIAL.bosses[s];
@@ -457,7 +586,7 @@ function genBosses(seed, tutorial, sealed, unlocked){
       id = pool[Math.floor(rnd() * pool.length)];
     }
     used[id] = 1;
-    const b = mkBoss(id, s, rnd, fixed && fixed.shields, sealed);
+    const b = mkBoss(id, s, rnd, fixed && fixed.cracks, nSlots);
     if (fixed && fixed.hp){ b.segs[0].hp = fixed.hp; b.hp = fixed.hp; }
     out.push(b);
   }
@@ -493,7 +622,7 @@ function createRun(seed, opt){
     offers: [], picked: -1, retry: false, over: false, won: false, fights: 0,
     unlocked: opt.unlocked ? opt.unlocked.slice() : TOOTH_IDS.slice(), perks: perks.slice(),
     rerolls: perks.indexOf('reroll') >= 0 ? 1 : 0, rerollN: 0, dust: 0 };
-  run.bosses = genBosses(run.seed, run.tutorial, discKind(run.disc).sealed, run.unlocked);
+  run.bosses = genBosses(run.seed, run.tutorial, run.disc.length, run.unlocked);
   run.offers = genOffers(run);
   return run;
 }
@@ -502,8 +631,7 @@ function curBoss(run){ return run.bosses[Math.min(run.stage, CFG.STAGES - 1)]; }
 
 // Что будет, если предложенный зуб положить в гнездо: 'place' | 'merge' | 'replace' | null (нельзя).
 function pickKind(run, oi, slot){
-  if (run.over || run.picked >= 0 || oi < 0 || oi >= run.offers.length) return null;
-  if (sealedSlot(run.disc, slot)) return null;
+  if (run.over || run.picked >= 0 || oi < 0 || oi >= run.offers.length || slot < 0 || slot >= run.disc.length) return null;
   const cur = run.disc[slot], tp = run.offers[oi];
   if (!cur) return 'place';
   if (cur.type === tp) return cur.lvl < CFG.MAX_LVL ? 'merge' : null;
@@ -518,7 +646,7 @@ function applyPick(run, oi, slot){
 }
 // Что будет, если зуб из гнезда a перетащить в гнездо b: 'merge' (одинаковые зубья одного уровня — уровень выше, гнездо a пустеет) | 'swap' | null.
 function moveKind(run, a, b){
-  if (run.over || a === b || !run.disc[a] || sealedSlot(run.disc, b)) return null;
+  if (run.over || a === b || !run.disc[a] || b < 0 || b >= run.disc.length) return null;
   const x = run.disc[a], y = run.disc[b];
   return y && y.type === x.type && y.lvl === x.lvl && x.lvl < CFG.MAX_LVL ? 'merge' : 'swap';
 }
@@ -559,16 +687,16 @@ function applyFight(run, win){
 // Оценка сборки против глыбы: победа — тем лучше, чем раньше; поражение — доля пропиленного.
 function evalDisc(disc, boss){
   const r = simFight(disc, boss, { noEvents: true });
-  return r.win ? 2 - r.ticks / boss.limit : r.dealt / r.hp0;
+  return r.win ? 2 - r.ticks / fightLimit(disc, boss) : r.dealt / r.hp0;
 }
 // Лучшая перестановка перебором обменов пар (до локального максимума).
 function bestArrangement(disc, boss, passes){
   let cur = cloneDisc(disc), best = evalDisc(cur, boss);
-  const N = CFG.SLOTS;
+  const N = disc.length;
   for (let p = 0; p < (passes || CFG.SMART_PASSES); p++){
     let improved = false;
     for (let a = 0; a < N; a++) for (let b = a + 1; b < N; b++){
-      if ((!cur[a] && !cur[b]) || sealedSlot(cur, a) || sealedSlot(cur, b)) continue;
+      if (!cur[a] && !cur[b]) continue;
       const tmp = cur[a]; cur[a] = cur[b]; cur[b] = tmp;
       const v = evalDisc(cur, boss);
       if (v > best + 1e-9){ best = v; improved = true; }
@@ -580,7 +708,7 @@ function bestArrangement(disc, boss, passes){
 }
 // Варианты взять предложение: в первое пустое гнездо, слить с таким же, заменить каждый из стоящих (если диск полон).
 function pickOptions(run){
-  const out = [], N = CFG.SLOTS, full = discFull(run.disc);
+  const out = [], N = run.disc.length, full = discFull(run.disc);
   for (let oi = 0; oi < run.offers.length; oi++){
     const seen = {};
     for (let s = 0; s < N; s++){
@@ -596,7 +724,7 @@ function pickOptions(run){
 // Ход бота между боями. mode: 'none' (ничего не трогает) | 'random' | 'novice' | 'casual' | 'smart'.
 function botBuild(run, mode, rnd){
   if (mode === 'none') return run;
-  const boss = curBoss(run), N = CFG.SLOTS;
+  const boss = curBoss(run), N = run.disc.length;
   if (mode === 'smart' || mode === 'casual'){
     let best = null;
     if (run.picked < 0){
@@ -613,7 +741,7 @@ function botBuild(run, mode, rnd){
     let score = evalDisc(out.disc, boss);
     for (let k = 0; k < 5; k++){
       const a = Math.floor(rnd() * N), b = Math.floor(rnd() * N);
-      if (a === b || (!out.disc[a] && !out.disc[b]) || sealedSlot(out.disc, a) || sealedSlot(out.disc, b)) continue;
+      if (a === b || (!out.disc[a] && !out.disc[b])) continue;
       const d = cloneDisc(out.disc), tmp = d[a]; d[a] = d[b]; d[b] = tmp;
       const v = evalDisc(d, boss);
       if (v > score){ score = v; out.disc = d; }
@@ -628,7 +756,7 @@ function botBuild(run, mode, rnd){
   }
   // 'novice': берёт первое предложение, ставит в первое пустое гнездо по часовой; диск полон — сливает или меняет сталь
   const oi = 0, tp = run.offers[oi];
-  for (let s = 0; s < N; s++) if (!run.disc[s] && !sealedSlot(run.disc, s)) return applyPick(run, oi, s);
+  for (let s = 0; s < N; s++) if (!run.disc[s]) return applyPick(run, oi, s);
   for (let s = 0; s < N; s++) if (run.disc[s] && run.disc[s].type === tp && run.disc[s].lvl < CFG.MAX_LVL) return applyPick(run, oi, s);
   for (let s = 0; s < N; s++) if (run.disc[s] && run.disc[s].type === 'steel') return applyPick(run, oi, s) || run;
   return run;
@@ -641,7 +769,7 @@ function playRun(seed, mode, opt){
   while (!run.over){
     run = botBuild(run, mode, rnd);
     const boss = curBoss(run), f = simFight(run.disc, boss, { noEvents: true });
-    log.push({ stage: run.stage, boss: boss.id, win: f.win, ticks: f.ticks, limit: boss.limit, left: f.hpLeft, hp: boss.hp, disc: cloneDisc(run.disc) });
+    log.push({ stage: run.stage, boss: boss.id, win: f.win, ticks: f.ticks, limit: fightLimit(run.disc, boss), left: f.hpLeft, hp: boss.hp, disc: cloneDisc(run.disc) });
     run = applyFight(run, f.win);
   }
   return { won: run.won, stage: run.stage, lives: run.lives, fights: run.fights, dust: run.dust, disc: run.disc, log };
@@ -678,7 +806,7 @@ const VIEW = {
   SLOT_SNAP: 50,                     // радиус захвата гнезда при перетаскивании
   TOOTH_H: 30, TOOTH_W: 30,          // габариты зуба 1-го уровня
   LVL_SCALE: [0, 1, 1.14, 1.28],     // размер зуба по уровню
-  CARD_W: 112, CARD_H: 94,           // карточка предложения
+  CARD_W: 112, CARD_H: 84,           // карточка предложения
   MAX_PARTS: 520,                    // потолок частиц
   PV_STEP: 105, PV_EVERY: 3400,      // репетиция оборота при сборке: мс на гнездо и пауза между пробегами
   SLOWMO_PER_FIGHT: 3,               // сколько раз за бой комбо получает полное замедление (дальше — только стоп-кадр)
@@ -711,7 +839,7 @@ const ART_BOSS = {
   crate:   { top: 0.006, cuts: [0.566], lid: '#56637d' }, golem: { top: 0.063, lid: '#3b3d49' }, totem: { top: 0.003, cuts: [0.335, 0.638], lid: '#56637d' },
 };
 function loadArt(){
-  const names = ['bg', 'icon-dust'].concat(Object.keys(BOSSES).map(id => 'boss-' + id), TOOTH_IDS.map(id => 'tooth-' + id), Object.keys(DISCS).map(id => 'disc-' + id));
+  const names = ['bg', 'icon-dust'].concat(Object.keys(BOSSES).map(id => 'boss-' + id), TOOTH_IDS.map(id => 'tooth-' + id));
   for (const n of names){
     const im = new Image();
     im.onload = () => { ART.ok[n] = true; BG.key = ''; if (G.B) G.B.dirty = true; if (G.demoB) G.demoB.dirty = true; };
@@ -724,14 +852,14 @@ const G = {
   screen: 'menu',                // menu | game | help | runwin | runlose
   phase: 'idle',                 // idle | build | fight | split | broke
   run: null, snap: null,         // забег ядра; снимок на начало сборки (для «вернуть как было»)
-  save: Object.assign({ muted: false, tutorialDone: false, runs: 0, wins: 0, best: 0, unlockAll: false }, loadSave()),
+  save: Object.assign({ muted: false, tutorialDone: false, runs: 0, wins: 0, best: 0, unlockAll: false, combos: {} }, loadSave()),
   t: 0, last: 0, driveOff: 0,    // игровые часы, мс; метка прошлого кадра; сдвиг реальных часов при drive()
   speed: 1, paused: false, fast: false, slowUntil: 0, stopUntil: 0, shake: 0, flash: 0,
   sel: null, drag: null, armed: false,
   F: null,                       // проигрываемый бой
   B: null,                       // вид глыбы
-  D: { ang: 0, y: 0, lunge: 0, lungeSlot: -1, glow: new Array(CFG.SLOTS).fill(0), pop: new Array(CFG.SLOTS).fill(0), broken: 0, spare: 0 },
-  marks: null,                   // разбор связок на диске (analyze)
+  D: { ang: 0, y: 0, n: CFG.SLOTS, lunge: 0, lungeSlot: -1, glow: new Array(12).fill(0), pop: new Array(12).fill(0), broken: 0, spare: 0 },   // n — гнёзд у диска на экране
+  marks: null, banner: null,     // разбор диска против глыбы (analyze); имя только что собранной связки
   parts: [], nums: [], timers: [], pieces: [],
   tut: null, info: null, errors: 0, lastErr: '', combos: 0, demoB: null,
 };
@@ -839,6 +967,7 @@ const Snd = {
     else if (k === 'steam'){ this.noise(3000, 0.5, { g: 0.2, type: 'highpass', f2: 900, a: 0.02 }); this.tone(300, 0.25, { type: 'sine', g: 0.06, f2: 140 }); }
     else if (k === 'ignite'){ this.noise(400, 0.4, { g: 0.24, f2: 1800, q: 0.7, a: 0.03 }); }
     else if (k === 'burn'){ this.noise(1400 + (o.n || 0) * 80, 0.05, { g: 0.07, q: 2 }); }
+    else if (k === 'combo'){ [659, 880, 1319].forEach((f, i) => this.tone(f, 0.16, { type: 'triangle', g: 0.13, at: i * 0.06 })); this.noise(6000, 0.18, { g: 0.05, type: 'highpass' }); }
     else if (k === 'block'){ this.tone(2093, 0.16, { type: 'square', g: 0.12 }); this.tone(2794, 0.2, { type: 'sine', g: 0.14 }); this.noise(4200, 0.04, { g: 0.2, q: 5 }); }
     else if (k === 'bounce'){ this.tone(160, 0.22, { type: 'sine', g: 0.22, f2: 420 }); this.tone(420, 0.14, { type: 'sine', g: 0.1, f2: 200, at: 0.1 }); }
     else if (k === 'fizz'){ this.noise(2200, 0.08, { g: 0.06, type: 'highpass' }); }
@@ -884,9 +1013,9 @@ function layout(){
   L.Rc = L.Rt + 2;                                 // радиус пропила
   L.bossW = 340; L.bossH = clamp(H * 0.25, 128, 196);
   L.bossTop0 = 40;                                 // верх глыбы, пока она висит над диском
-  L.cy0 = L.bossTop0 + L.bossH + 16 + L.Rt;        // центр диска при сборке
+  L.cy0 = L.bossTop0 + L.bossH + 26 + L.Rt;        // центр диска при сборке
   L.trayH = VIEW.CARD_H; L.trayY = H - L.trayH - 10;
-  L.infoY = L.cy0 + L.Rt + (L.trayY - (L.cy0 + L.Rt) > 128 ? 44 : 14);   // подсказка под диском; есть место — ниже цифр над зубьями
+  L.infoY = L.cy0 + L.Rt + 30;                    // подсказка под диском, ниже цифр над зубьями
   L.redY = H - 16;                                 // красная черта: до неё доезжает низ диска
   L.travel = Math.max(40, L.redY - (L.cy0 + L.Rt));
   L.railX = VW - 14;
@@ -939,7 +1068,7 @@ function num(x, y, text, o){
   if (G.quiet) return;
   o = o || {};
   if (G.nums.length > 40) G.nums.shift();
-  G.nums.push({ x, y, text: String(text), born: G.t, life: o.life || 900, size: o.size || 24, col: o.col || '#fff', tag: o.tag || '', tagCol: o.tagCol || '#fff', vx: o.vx === undefined ? fr(-40, 40) : o.vx, vy: o.vy === undefined ? -90 : o.vy, icon: o.icon || '' });
+  G.nums.push({ x, y, text: String(text), born: G.t, life: o.life || 900, size: o.size || 24, col: o.col || '#fff', tag: o.tag || '', tagCol: o.tagCol || '#fff', vx: o.vx === undefined ? fr(-40, 40) : o.vx, vy: o.vy === undefined ? -90 : o.vy, label: o.label || '', labelCol: o.labelCol || '#fff' });
 }
 
 // ---------------------------------------------------------------------------
@@ -1010,207 +1139,221 @@ function drawTooth(c, type, lvl, x, y, ang, k, o){
   c.restore();
 }
 
-function slotAngle(i){ return G.D.ang - Math.PI / 2 + i * TAU / CFG.SLOTS; }
+const FONT = 'px ui-rounded, "SF Pro Rounded", "Nunito", system-ui, sans-serif';
+function slotN(){ return G.D.n || CFG.SLOTS; }
+function slotAngle(i){ return G.D.ang - Math.PI / 2 + i * TAU / slotN(); }
 function slotPos(i, r){ const a = slotAngle(i), R = r === undefined ? L.Rb - 2 : r; return { x: L.cx + Math.cos(a) * R, y: G.D.cy + Math.sin(a) * R, a }; }
 
-// Диск: тело, насечки, метка первого гнезда, стрелки порядка, гнёзда с зубьями, скобы щита.
-// Зависит от G.D (угол, выпад кусающего зуба), состава диска и щитов глыбы.
+// Цвета: ободок ступицы — какая пила; особое гнездо; связка — по семейству.
+const DISC_ACC = { classic: '#ffb23e', twin: '#ff9c4a', frost: '#6fd3ff', forge: '#ff6a3a', sharp: '#f4f8ff', top: '#8fe08a', wheel: '#b9a2ff' };
+const SLOT_COL = { double: '#ff9c4a', cold: '#6fd3ff', hot: '#ff6a3a', sharp: '#f4f8ff', crack: '#ffd84a' };
+const FAM_COL = { ice: '#6fd3ff', echo: '#b58cff', whet: '#a6e35c', fire: '#ff8a2a', crack: '#ffd84a', oil: '#f2b63c', boost: '#fff28a', drill: '#ffc46b' };
+function slotSpecial(K, i){ for (const k of ['double', 'cold', 'hot', 'sharp']) if (K[k] && K[k].indexOf(i) >= 0) return k; return ''; }
+
+// Корпус пилы кодом, центр в (0, 0): стальной круг, посадочные места гнёзд по ободу (особые — цветные, трещины глыбы — золотые)
+// и красная стрелка «оборот начинается здесь, идёт по часовой». Тот же код рисует диск на станке и иконку в мастерской.
+function paintDisc(c, kind, N, R, ang, cracks){
+  const K = DISCS[kind] || DISCS.classic, k = R / 80;
+  const g = c.createLinearGradient(-R, -R, R, R); g.addColorStop(0, '#f3f6fb'); g.addColorStop(0.5, '#c9d1e0'); g.addColorStop(1, '#8e98b1');
+  c.fillStyle = g; c.beginPath(); c.arc(0, 0, R, 0, TAU); c.fill(); inkStroke(c, 3);
+  c.lineCap = 'round';
+  c.strokeStyle = '#ffffffa6'; c.lineWidth = 2.4 * k; c.beginPath(); c.arc(0, 0, R - 6 * k, Math.PI * 0.98, Math.PI * 1.72); c.stroke();
+  c.strokeStyle = '#1a16301f'; c.lineWidth = 2 * k; c.beginPath(); c.arc(0, 0, R * 0.8, 0, TAU); c.stroke();
+  for (let i = 0; i < N; i++){
+    const a = ang - Math.PI / 2 + i * TAU / N, sp = slotSpecial(K, i), cr = cracks && cracks.indexOf(i) >= 0;
+    c.save(); c.translate(Math.cos(a) * (R - 3 * k), Math.sin(a) * (R - 3 * k)); c.rotate(a + Math.PI / 2);
+    c.fillStyle = cr ? SLOT_COL.crack : sp ? SLOT_COL[sp] : '#2a3150';
+    rr(c, -15 * k, -7 * k, 30 * k, 13 * k, 4 * k); c.fill(); inkStroke(c, 2);
+    c.restore();
+  }
+  const a0 = ang - Math.PI / 2, st = TAU / N, b0 = a0 + st * 0.36, b1 = a0 + st * 0.64, ra = R * 0.87;
+  c.strokeStyle = '#ff4d5e'; c.fillStyle = '#ff4d5e'; c.lineWidth = 3 * k;
+  c.beginPath(); c.arc(0, 0, ra, b0, b1); c.stroke();
+  c.beginPath(); c.arc(Math.cos(b0) * ra, Math.sin(b0) * ra, 3 * k, 0, TAU); c.fill();
+  c.save(); c.translate(Math.cos(b1) * ra, Math.sin(b1) * ra); c.rotate(b1 + Math.PI / 2); poly(c, [-5 * k, -5.5 * k, 6.5 * k, 0, -5 * k, 5.5 * k]); c.fill(); c.restore();
+}
+// Ступица: тёмный круг с ободком цвета пилы. val — число «за оборот» (null — просто болт), o.pop — скачок числа, o.spin — мотор крутится,
+// o.delta — на сколько число только что изменилось: зелёное «+4» или красное «−4» вместо подписи.
+function paintHub(c, kind, R, val, o){
+  o = o || {};
+  const k = R / 80, r = R * 0.47, acc = DISC_ACC[kind] || DISC_ACC.classic;
+  c.fillStyle = '#231a33'; c.beginPath(); c.arc(0, 0, r, 0, TAU); c.fill(); inkStroke(c, 3);
+  c.strokeStyle = acc; c.lineWidth = 2.6 * k; c.lineCap = 'butt';
+  if (o.spin === undefined){ c.beginPath(); c.arc(0, 0, r - 3.4 * k, 0, TAU); c.stroke(); }
+  else for (let i = 0; i < 3; i++){ c.beginPath(); c.arc(0, 0, r - 3.4 * k, o.spin + i * TAU / 3, o.spin + i * TAU / 3 + 1.5); c.stroke(); }
+  if (val === null || val === undefined){ c.fillStyle = acc; c.beginPath(); c.arc(0, 0, r * 0.3, 0, TAU); c.fill(); inkStroke(c, 2); return; }
+  const txt = String(val), fs = r * (txt.length > 2 ? 0.7 : 0.92) * (1 + (o.pop || 0) * 0.28);
+  c.textAlign = 'center'; c.textBaseline = 'middle';
+  c.fillStyle = (o.pop || 0) > 0.05 ? '#ffe08a' : '#fff6e9'; c.font = '900 ' + fs.toFixed(1) + FONT; c.fillText(txt, 0, -r * 0.13);
+  if (o.delta){ c.fillStyle = o.delta > 0 ? '#7be08a' : '#ff9aa5'; c.font = '900 ' + (r * 0.4).toFixed(1) + FONT; c.fillText((o.delta > 0 ? '+' : '−') + Math.abs(o.delta), 0, r * 0.5); return; }
+  c.fillStyle = '#bfaec9'; c.font = '700 ' + Math.max(8, r * 0.25).toFixed(1) + FONT; c.fillText('за оборот', 0, r * 0.45);
+}
+// Иконка пилы для мастерской (спрайтов дисков нет — корпус рисуется кодом).
+const DISC_ICON = {};
+function discIcon(kind){
+  if (DISC_ICON[kind]) return DISC_ICON[kind];
+  const cvs = document.createElement('canvas'); cvs.width = cvs.height = 132;
+  const c = cvs.getContext('2d'); c.translate(66, 66);
+  paintDisc(c, kind, (DISCS[kind] || DISCS.classic).slots, 56, 0, null); paintHub(c, kind, 56, null);
+  return (DISC_ICON[kind] = cvs.toDataURL());
+}
+// Значок особого гнезда: «×2» — зуб кусает дважды, «+2» — точёное, снежинка — после зуба иней, пламя — после зуба глыба тлеет.
+// Все значки — круглые и одного размера: зуб в гнезде их не закрывает, под каким бы углом гнездо ни стояло.
+function slotGlyph(c, sp, x, y){
+  c.save(); c.translate(x, y); c.fillStyle = SLOT_COL[sp]; c.beginPath(); c.arc(0, 0, 10, 0, TAU); c.fill(); inkStroke(c, 2); c.lineCap = 'round';
+  if (sp === 'double' || sp === 'sharp' || sp === 'crack'){ c.fillStyle = INK; c.font = '900 11' + FONT; c.textAlign = 'center'; c.textBaseline = 'middle'; c.fillText(sp === 'sharp' ? '+' + CFG.SHARP_BONUS : '×' + (sp === 'crack' ? CFG.CRACK_MULT : 2), 0, 0.5); }
+  else if (sp === 'cold'){ c.strokeStyle = INK; c.lineWidth = 2; for (let i = 0; i < 3; i++){ const a = i * Math.PI / 3; c.beginPath(); c.moveTo(Math.cos(a) * 5.5, Math.sin(a) * 5.5); c.lineTo(-Math.cos(a) * 5.5, -Math.sin(a) * 5.5); c.stroke(); } }
+  else { c.fillStyle = '#fff3a8'; c.beginPath(); c.moveTo(-4, 5); c.bezierCurveTo(-7.5, -1, -1.5, -2.5, -1, -7); c.bezierCurveTo(1.5, -3.5, 6.5, -1, 4, 5); c.closePath(); c.fill(); c.lineWidth = 1.4; c.strokeStyle = INK; c.stroke(); }
+  c.restore();
+}
+
+// Диск на станке: корпус, значки особых гнёзд, ступица с уроном за оборот, зубья.
+// Зависит от G.D (угол, выпад кусающего зуба), состава диска и трещин текущей глыбы. o.demo — заставка: без трещин и без числа.
 function drawDisc(c, disc, o){
   o = o || {};
-  const D = G.D, cx = L.cx, cy = D.cy, Rb = L.Rb, N = CFG.SLOTS;
-  const dimg = art('disc-' + (disc.kind || 'classic')), K = discKind(disc);
+  const D = G.D, cx = L.cx, cy = D.cy, Rb = L.Rb, N = disc.length, kind = disc.kind || 'classic', K = discKind(disc);
+  D.n = N;
+  const boss = !o.demo && G.run && !G.run.over ? curBoss(G.run) : null, cracks = boss ? boss.cracks : [];
   c.save();
-  if (dimg){                                         // корпус-спрайт крутится вместе с гнёздами, под ним мягкая тень
-    c.save(); c.translate(cx, cy); c.rotate(D.ang); const R = Rb + 7;
-    c.shadowColor = 'rgba(0,0,0,0.5)'; c.shadowBlur = 16 * DPR; c.shadowOffsetY = 6 * DPR; c.drawImage(dimg, -R, -R, R * 2, R * 2); c.restore();
-  } else {
-  // мелкие насечки пилы
-  c.fillStyle = '#5b6680'; c.beginPath();
-  for (let i = 0; i < 48; i++){ const a = D.ang * 1 + i * TAU / 48, r = i % 2 ? Rb + 5 : Rb - 1; c.lineTo(cx + Math.cos(a) * r, cy + Math.sin(a) * r); }
-  c.closePath(); c.fill(); inkStroke(c, 2);
-  const g = c.createRadialGradient(cx - Rb * 0.3, cy - Rb * 0.4, Rb * 0.1, cx, cy, Rb);
-  g.addColorStop(0, '#f1f5fc'); g.addColorStop(0.6, PAL.steel); g.addColorStop(1, PAL['steel-dark']);
-  c.fillStyle = g; c.beginPath(); c.arc(cx, cy, Rb - 1, 0, TAU); c.fill(); inkStroke(c, 3);
-  c.strokeStyle = '#00000022'; c.lineWidth = 2; c.beginPath(); c.arc(cx, cy, Rb * 0.7, 0, TAU); c.stroke();
-  }
-  // стрелки порядка: по часовой
-  c.strokeStyle = dimg ? '#1a163066' : '#2b335033'; c.lineWidth = 2.4; c.lineCap = 'round'; c.lineJoin = 'round';
+  c.save(); c.translate(cx, cy);
+  c.save(); c.shadowColor = 'rgba(0,0,0,0.5)'; c.shadowBlur = 14 * DPR; c.shadowOffsetY = 6 * DPR; c.fillStyle = '#8e98b1'; c.beginPath(); c.arc(0, 0, Rb, 0, TAU); c.fill(); c.restore();
+  paintDisc(c, kind, N, Rb, D.ang, cracks);
+  c.restore();
+  const gold = 0.5 + 0.5 * Math.sin(G.t / 240);
   for (let i = 0; i < N; i++){
-    const a = slotAngle(i) + TAU / N / 2, r = Rb * 0.84, x = cx + Math.cos(a) * r, y = cy + Math.sin(a) * r;
-    c.save(); c.translate(x, y); c.rotate(a + Math.PI / 2); c.beginPath(); c.moveTo(-3, -4); c.lineTo(2, 0); c.lineTo(-3, 4); c.stroke(); c.restore();
+    const sp = slotSpecial(K, i), cr = cracks.indexOf(i) >= 0; if (!sp && !cr) continue;
+    const q = slotPos(i, Rb * 0.76);
+    if (cr){ c.save(); c.shadowColor = '#ffd84a'; c.shadowBlur = (4 + 10 * gold) * DPR; slotGlyph(c, 'crack', q.x, q.y); c.restore(); }
+    if (sp){ const q2 = cr ? slotPos(i, Rb * 0.76 - 21) : q; slotGlyph(c, sp, q2.x, q2.y); }
   }
-  // метка первого гнезда: отсюда начинается оборот
-  { const p = slotPos(0, Rb * 0.58); c.save(); c.translate(p.x, p.y); c.rotate(p.a + Math.PI / 2); c.fillStyle = PAL.danger; poly(c, [-7, 6, 0, -8, 7, 6]); c.fill(); inkStroke(c, 2); c.restore(); }
-  const hubA = G.phase === 'fight' ? G.t / 38 : D.ang;   // в бою ступица крутится — мотор работает
-  if (dimg){
-    if (G.phase === 'fight'){ c.strokeStyle = '#ffffff55'; c.lineWidth = 3; c.lineCap = 'round'; for (let i = 0; i < 3; i++){ const a = hubA + i * TAU / 3; c.beginPath(); c.arc(cx, cy, Rb * 0.5, a, a + 0.7); c.stroke(); } }
-  } else {
-  // ступица
-  c.fillStyle = PAL.accent; c.beginPath(); c.arc(cx, cy, Rb * 0.27, 0, TAU); c.fill(); inkStroke(c, 3);
-  c.fillStyle = '#fff6'; c.beginPath(); c.arc(cx - Rb * 0.08, cy - Rb * 0.09, Rb * 0.1, 0, TAU); c.fill();
-  c.fillStyle = INK; for (let i = 0; i < 3; i++){ const a = hubA + i * TAU / 3; c.beginPath(); c.arc(cx + Math.cos(a) * Rb * 0.15, cy + Math.sin(a) * Rb * 0.15, 2.2, 0, TAU); c.fill(); }
-  }
-  // особые гнёзда диска: «×2» — зуб кусает дважды, «×3» — после зуба иней; запаянные закрыты пластиной
-  for (let i = 0; i < N; i++){
-    const dbl = K.double && K.double.indexOf(i) >= 0, cold = K.cold && K.cold.indexOf(i) >= 0;
-    if (dbl || cold){ const q = slotPos(i, Rb * 0.66); pill(c, q.x, q.y, dbl ? '×2' : '×3', dbl ? '#ffb23e' : '#8fe3ff', INK, 12); }
-  }
-  // гнёзда и зубья
+  const F = G.F, fight = !o.demo && F && (G.phase === 'fight' || G.phase === 'split');
+  let val = null, pop = 0, delta = 0;
+  if (!o.demo && G.phase === 'build' && G.marks){ val = G.marks.total; pop = clamp(1 - (G.t - (G.totalAt || -1e9)) / 300, 0, 1); if (G.t - (G.totalAt || -1e9) < 1100) delta = G.totalDelta || 0; }
+  else if (fight){ val = F.rotSum; pop = clamp(1 - (G.t - (F.sumAt || -1e9)) / 200, 0, 1); }
+  c.save(); c.translate(cx, cy); paintHub(c, kind, Rb, val, { pop, delta, spin: G.phase === 'fight' && !o.demo ? G.t / 170 : o.demo ? D.ang : undefined }); c.restore();
+  // зубья
   const drag = G.drag && G.drag.live ? G.drag : null;
   for (let i = 0; i < N; i++){
     const p = slotPos(i), t = disc[i];
-    if (K.sealed && K.sealed.indexOf(i) >= 0){         // запаянное гнездо: пластина на заклёпках
-      c.save(); c.translate(p.x, p.y); c.rotate(p.a + Math.PI / 2);
-      c.fillStyle = '#4b5169'; rr(c, -14, -8, 28, 13, 3); c.fill(); inkStroke(c, 2.5);
-      c.fillStyle = '#ffffff30'; c.fillRect(-11, -6, 22, 2.5);
-      c.fillStyle = INK; for (const bx of [-9, 9]){ c.beginPath(); c.arc(bx, -0.5, 1.9, 0, TAU); c.fill(); }
-      c.strokeStyle = INK; c.lineWidth = 2.2; c.lineCap = 'round'; c.beginPath(); c.moveTo(-3, -4); c.lineTo(3, 2); c.moveTo(3, -4); c.lineTo(-3, 2); c.stroke();
-      c.restore(); continue;
-    }
-    const hidden = drag && drag.src === 'slot' && drag.i === i;
-    if (!t || hidden){
-      c.save(); c.translate(p.x, p.y); c.rotate(p.a + Math.PI / 2);
-      c.fillStyle = '#2a3150'; rr(c, -11, -5, 22, 9, 3); c.fill(); inkStroke(c, 2);
-      c.setLineDash([4, 4]); c.strokeStyle = '#ffffff40'; c.lineWidth = 2; poly(c, [-11, -6, 0, -24, 11, -6]); c.stroke(); c.setLineDash([]);
-      c.restore();
-      continue;
-    }
-    const lunge = D.lungeSlot === i ? D.lunge : 0, pop = D.pop[i];
+    if (!t || (drag && drag.src === 'slot' && drag.i === i)) continue;
+    const lunge = D.lungeSlot === i ? D.lunge : 0, pop2 = D.pop[i] || 0;
     const px = p.x + Math.cos(p.a) * lunge, py = p.y + Math.sin(p.a) * lunge;
-    const mk = G.marks && G.phase === 'build' ? G.marks.slot[i] : null;
-    drawTooth(c, t.type, t.lvl, px, py, p.a, L.ts * (1 + pop * 0.35), {
-      glow: D.glow[i] > 0.02 ? (D.glowCol && D.glowCol[i]) || '#fff' : (G.sel && G.sel.src === 'slot' && G.sel.i === i ? '#fff' : null), glowK: Math.max(D.glow[i], 0.8),
-      dim: !!(mk && mk.dead), grow: G.F && t.type === 'wedge' ? G.F.grown[i] : 0 });
-  }
-  // скобы щита: гнездо закрыто, кусачий зуб в нём бьёт вхолостую
-  const boss = G.run ? curBoss(G.run) : null;
-  if (boss && !o.noShields) for (const s of boss.shields){
-    const a = slotAngle(s), r = L.Rt + 7 * L.ts;
-    c.strokeStyle = INK; c.lineWidth = 12; c.lineCap = 'round'; c.beginPath(); c.arc(cx, cy, r, a - 0.3, a + 0.3); c.stroke();
-    c.strokeStyle = '#9fb0cf'; c.lineWidth = 7.5; c.beginPath(); c.arc(cx, cy, r, a - 0.3, a + 0.3); c.stroke();
-    c.strokeStyle = '#e6eefc'; c.lineWidth = 2; c.beginPath(); c.arc(cx, cy, r + 1.5, a - 0.24, a + 0.24); c.stroke();
-    c.fillStyle = INK; for (const d of [-0.25, 0.25]){ c.beginPath(); c.arc(cx + Math.cos(a + d) * r, cy + Math.sin(a + d) * r, 1.7, 0, TAU); c.fill(); }
+    const mk = G.marks && G.phase === 'build' && !o.demo ? G.marks.slot[i] : null;
+    drawTooth(c, t.type, t.lvl, px, py, p.a, L.ts * (1 + pop2 * 0.35), {
+      glow: D.glow[i] > 0.02 ? (D.glowCol && D.glowCol[i]) || '#fff' : (G.sel && G.sel.src === 'slot' && G.sel.i === i ? '#fff' : null), glowK: Math.max(D.glow[i] || 0, 0.8),
+      dim: !!(mk && mk.dmg + mk.burn === 0 && (mk.bad === 'bounce' || mk.bad === 'fizz' || mk.bad === 'armor')), grow: F && t.type === 'wedge' ? F.grown[i] : 0 });
   }
   c.restore();
 }
 
 // --- значки ---
-// Значок свойства слоя: kind = flame | flame2 | crack | armor | spring | nofreeze. r — радиус кружка.
-function drawTrait(c, kind, x, y, r, n){
-  c.save(); c.translate(x, y);
-  c.fillStyle = '#14182ee0'; c.beginPath(); c.arc(0, 0, r, 0, TAU); c.fill(); c.lineWidth = 2; c.strokeStyle = '#ffffff55'; c.stroke();
-  c.lineCap = 'round'; c.lineJoin = 'round';
-  const k = r / 11; c.scale(k, k);
-  if (kind === 'flame' || kind === 'flame2'){
-    c.fillStyle = '#ff7a2f'; c.beginPath(); c.moveTo(-5, 6); c.bezierCurveTo(-9, -1, -2, -3, -1, -9); c.bezierCurveTo(2, -5, 8, -1, 5, 6); c.closePath(); c.fill();
-    c.fillStyle = '#ffe08a'; c.beginPath(); c.arc(0, 3, 2.6, 0, TAU); c.fill();
-    if (kind === 'flame2'){ c.fillStyle = '#fff'; c.font = '800 9px ui-rounded, "SF Pro Rounded", system-ui, sans-serif'; c.textAlign = 'center'; c.fillText('×2', 5, -3); }
-  } else if (kind === 'crack'){
-    c.strokeStyle = '#ffe14d'; c.lineWidth = 2.4; c.beginPath(); c.moveTo(-1, -8); c.lineTo(-4, -2); c.lineTo(2, 0); c.lineTo(-2, 8); c.moveTo(2, 0); c.lineTo(7, -3); c.stroke();
-  } else if (kind === 'armor'){
-    c.fillStyle = '#9fb0cf'; c.beginPath(); c.moveTo(-7, -6); c.lineTo(7, -6); c.lineTo(7, 1); c.quadraticCurveTo(6, 7, 0, 9); c.quadraticCurveTo(-6, 7, -7, 1); c.closePath(); c.fill(); c.strokeStyle = INK; c.lineWidth = 1.5; c.stroke();
-    c.fillStyle = INK; c.font = '800 11px ui-rounded, "SF Pro Rounded", system-ui, sans-serif'; c.textAlign = 'center'; c.textBaseline = 'middle'; c.fillText(String(n), 0, 0.5);
-  } else if (kind === 'spring'){
-    c.strokeStyle = '#7fe0ff'; c.lineWidth = 2.2; c.beginPath(); c.moveTo(-6, 7); c.lineTo(6, 4); c.lineTo(-6, 1); c.lineTo(6, -2); c.lineTo(-6, -5); c.lineTo(6, -8); c.stroke();
-  } else if (kind === 'nofreeze'){
-    c.strokeStyle = '#b9f1ff'; c.lineWidth = 2; for (let i = 0; i < 3; i++){ const a = i * Math.PI / 3; c.beginPath(); c.moveTo(Math.cos(a) * 7, Math.sin(a) * 7); c.lineTo(-Math.cos(a) * 7, -Math.sin(a) * 7); c.stroke(); }
-    c.strokeStyle = PAL.danger; c.lineWidth = 2.6; c.beginPath(); c.moveTo(-7, 7); c.lineTo(7, -7); c.stroke();
-  }
-  c.restore();
-}
-function segTraits(seg){
-  const M = MATS[seg.mat], out = [];
-  if (seg.armor > 0) out.push(['armor', seg.armor]);
-  if (M.flammable) out.push([M.burnMult ? 'flame2' : 'flame']);
-  if (M.brittle) out.push(['crack']);
-  if (M.bouncy) out.push(['spring']);
-  if (M.noFreeze) out.push(['nofreeze']);
-  return out;
-}
-// Плашка с текстом (значок связки на круге): «×3», «+1», крестик.
+// Плашка с числом или коротким знаком («12», «×2», «+2»).
 function pill(c, x, y, text, bg, fg, size){
-  size = size || 12; c.font = '800 ' + size + 'px ui-rounded, "SF Pro Rounded", system-ui, sans-serif'; c.textAlign = 'center'; c.textBaseline = 'middle';
+  size = size || 12; c.font = '800 ' + size + FONT; c.textAlign = 'center'; c.textBaseline = 'middle';
   const w = Math.max(size + 6, c.measureText(text).width + 10), h = size + 6;
   c.fillStyle = bg; rr(c, x - w / 2, y - h / 2, w, h, h / 2); c.fill(); inkStroke(c, 2);
   c.fillStyle = fg || INK; c.fillText(text, x, y + 0.5);
 }
-function crossMark(c, x, y, col){
-  c.fillStyle = col || PAL.danger; c.beginPath(); c.arc(x, y, 8.5, 0, TAU); c.fill(); inkStroke(c, 2);
-  c.strokeStyle = '#fff'; c.lineWidth = 2.6; c.lineCap = 'round'; c.beginPath(); c.moveTo(x - 3.5, y - 3.5); c.lineTo(x + 3.5, y + 3.5); c.moveTo(x + 3.5, y - 3.5); c.lineTo(x - 3.5, y + 3.5); c.stroke();
+// Красный крестик: укус пропал или свойство зуба здесь не работает.
+function crossMark(c, x, y, col, r){
+  r = r || 8.5; const d = r * 0.42;
+  c.fillStyle = col || PAL.danger; c.beginPath(); c.arc(x, y, r, 0, TAU); c.fill(); inkStroke(c, 2);
+  c.strokeStyle = '#fff'; c.lineWidth = r * 0.3; c.lineCap = 'round'; c.beginPath(); c.moveTo(x - d, y - d); c.lineTo(x + d, y + d); c.moveTo(x + d, y - d); c.lineTo(x - d, y + d); c.stroke();
 }
-// Дуга по кругу диска от гнезда a к гнезду b по часовой, со стрелкой на конце.
-function arcLink(c, a, b, r, col, w, dash){
-  const N = CFG.SLOTS, a0 = slotAngle(a) + 0.16, steps = ((b - a + N) % N) || N, a1 = slotAngle(a) + steps * TAU / N - 0.16;
-  c.strokeStyle = col; c.lineWidth = w || 4; c.lineCap = 'round'; if (dash) c.setLineDash(dash);
+// Зелёная галочка: зуб попал в слабость глыбы.
+function checkMark(c, x, y, r){
+  r = r || 8.5;
+  c.fillStyle = '#2fae62'; c.beginPath(); c.arc(x, y, r, 0, TAU); c.fill(); inkStroke(c, 2);
+  c.strokeStyle = '#fff'; c.lineWidth = r * 0.32; c.lineCap = 'round'; c.lineJoin = 'round'; c.beginPath(); c.moveTo(x - r * 0.46, y + r * 0.02); c.lineTo(x - r * 0.12, y + r * 0.36); c.lineTo(x + r * 0.5, y - r * 0.34); c.stroke();
+}
+// Почему укус пропал — картинкой: пар (облачко), отскок (пружина), броня (щит).
+function causeIcon(c, kind, x, y){
+  c.save(); c.translate(x, y); c.lineCap = 'round'; c.lineJoin = 'round';
+  c.fillStyle = '#231a33'; c.beginPath(); c.arc(0, 0, 9.5, 0, TAU); c.fill(); c.lineWidth = 2; c.strokeStyle = '#ff9aa5'; c.stroke();
+  if (kind === 'steam'){ c.fillStyle = '#eef4ff'; for (const [px, py, pr] of [[-3.5, 1.5, 3.6], [1, -1.5, 4.4], [4.5, 2, 3]]){ c.beginPath(); c.arc(px, py, pr, 0, TAU); c.fill(); } }
+  else if (kind === 'bounce'){ c.strokeStyle = '#7fe0ff'; c.lineWidth = 2; c.beginPath(); c.moveTo(-4.5, 5.5); c.lineTo(4.5, 3); c.lineTo(-4.5, 0.5); c.lineTo(4.5, -2); c.lineTo(-4.5, -4.5); c.stroke(); }
+  else if (kind === 'armor'){ c.fillStyle = '#9fb0cf'; c.beginPath(); c.moveTo(-5, -4.5); c.lineTo(5, -4.5); c.lineTo(5, 1); c.quadraticCurveTo(4, 5, 0, 6.5); c.quadraticCurveTo(-4, 5, -5, 1); c.closePath(); c.fill(); }
+  c.restore();
+}
+// Дуга по корпусу диска от гнезда a к гнезду b по часовой; noHead — без стрелки на конце.
+function arcLink(c, a, b, r, col, w, dash, noHead){
+  const N = slotN(), a0 = slotAngle(a) + 0.16, steps = ((b - a + N) % N) || N, a1 = slotAngle(a) + steps * TAU / N - 0.16;
+  c.strokeStyle = INK; c.lineWidth = (w || 4) + 3; c.lineCap = 'round'; if (dash) c.setLineDash(dash);
+  if (!dash){ c.beginPath(); c.arc(L.cx, G.D.cy, r, a0, a1); c.stroke(); }
+  c.strokeStyle = col; c.lineWidth = w || 4;
   c.beginPath(); c.arc(L.cx, G.D.cy, r, a0, a1); c.stroke(); c.setLineDash([]);
+  if (noHead) return;
   const x = L.cx + Math.cos(a1) * r, y = G.D.cy + Math.sin(a1) * r;
-  c.save(); c.translate(x, y); c.rotate(a1 + Math.PI / 2); c.fillStyle = col; poly(c, [-6, -5, 7, 0, -6, 5]); c.fill(); c.restore();
+  c.save(); c.translate(x, y); c.rotate(a1 + Math.PI / 2); c.fillStyle = col; poly(c, [-6, -6, 8, 0, -6, 6]); c.fill(); inkStroke(c, 1.5); c.restore();
 }
 
-// Разбор связок на диске: честный прогон ядра (два оборота по нижнему слою), из него — стрелки и метки при сборке.
-function analyze(){
+// Разбор диска против глыбы — честный прогон ядра (analyzeDisc): цифры над зубьями, галочки и крестики, связки.
+// announce — разбор после хода игрока: число в ступице «прыгает» с разницей, новая связка объявляется по имени.
+const COMBO_RANK = ['rift', 'frost', 'icefork', 'split', 'ram', 'oilfire', 'bonfire', 'bore', 'echo', 'razor', 'crack', 'chill', 'whet'];
+function analyze(announce){
   const run = G.run; if (!run || run.over){ G.marks = null; return; }
-  const boss = curBoss(run), N = CFG.SLOTS, res = simFight(run.disc, boss, { infinite: true, ticks: N * 2 }), ev = res.events;
-  const m = { frost: [], steam: [], burn: [], echo: [], boost: [], slot: [], total: res.rotDmg[1] || 0 };
-  for (let i = 0; i < N; i++) m.slot.push({ dmg: 0, plus: 0, bad: '', dead: false });
-  let freezeSrc = -1, fireSrc = -1; const seen = {};
-  const add = (list, o, key) => { if (!seen[key]){ seen[key] = 1; list.push(o); } };
-  for (const e of ev){
-    const steady = e.t >= N;
-    for (const a of e.acts){
-      if (a.k === 'freeze') freezeSrc = e.slot;
-      else if (a.k === 'ignite'){ fireSrc = e.slot; if (steady) add(m.burn, { from: e.slot, ticks: a.ticks, pow: a.pow }, 'b' + e.slot); }
-      else if (a.k === 'steam'){ if (steady){ add(m.steam, { from: fireSrc, to: e.slot }, 's' + e.slot); m.slot[e.slot].bad = 'steam'; } }
-      else if (a.k === 'echo'){ if (steady) add(m.echo, { from: (e.slot + N - 1) % N, to: e.slot }, 'e' + e.slot); }
-      else if (a.k === 'block' || a.k === 'bounce' || a.k === 'fizz'){ if (steady) m.slot[e.slot].bad = a.k; }
-      else if (a.k === 'bite'){
-        if (a.steam){ if (steady){ add(m.steam, { from: freezeSrc, to: e.slot }, 's' + e.slot); m.slot[e.slot].bad = 'steam'; } freezeSrc = -1; }
-        else if (a.frost){ if (steady && a.hit === 0) add(m.frost, { from: freezeSrc, to: e.slot, mult: a.frost }, 'f' + e.slot); }
-        if (steady){ m.slot[e.slot].dmg += a.dmg; if (a.dmg === 0 && a.absorbed > 0 && !m.slot[e.slot].bad) m.slot[e.slot].bad = 'armor'; }
-      }
-    }
+  const prev = G.marks, m = analyzeDisc(run.disc, curBoss(run));
+  m.count = {}; for (const cb of m.combos) m.count[cb.id] = (m.count[cb.id] || 0) + 1;
+  if (prev && prev.total !== m.total){
+    G.totalAt = G.t; G.totalDelta = announce ? m.total - prev.total : 0;      // на сколько ход игрока изменил урон за оборот — секунду показывается в ступице вместо подписи
   }
-  for (let i = 0; i < N; i++){
-    const t = run.disc[i]; if (!t) continue;
-    if (t.type === 'whet') for (const j of [(i + N - 1) % N, (i + 1) % N]){ const x = run.disc[j]; if (x && !TEETH[x.type].setup) m.slot[j].plus += t.lvl; }
-    if (t.type === 'boost'){ const n = Math.min(CFG.BOOST_MAX_RUN, runBefore(run.disc, i)); if (n > 0) m.boost.push({ to: i, n }); }
-    const s = m.slot[i];
-    s.dead = s.bad === 'block' || s.bad === 'bounce' || s.bad === 'fizz' || s.bad === 'armor';
-  }
-  if (G.marks && G.marks.total !== m.total) G.totalAt = G.t;
   G.marks = m;
+  if (announce && prev){
+    const fresh = m.combos.filter(cb => m.count[cb.id] > (prev.count[cb.id] || 0)).sort((a, b) => COMBO_RANK.indexOf(a.id) - COMBO_RANK.indexOf(b.id))[0];
+    if (fresh) showBanner(fresh);
+  }
 }
-// Связки на круге при сборке: иней → втрое (голубая дуга и «×3»), пар (красный пунктир и крестик), окно горения
-// (оранжевая дуга снаружи), эхо (сиреневая стрелка), точило («+1»), разгон (жёлтая дуга), зуб вхолостую (крестик).
+function showBanner(cb){
+  const col = FAM_COL[COMBOS[cb.id].fam], D = G.D;
+  G.banner = { id: cb.id, key: cb.key, at: G.t };
+  D.glowCol = D.glowCol || [];
+  for (const s of cb.slots) if (s >= 0){ D.glow[s] = 1.5; D.glowCol[s] = col; D.pop[s] = Math.max(D.pop[s] || 0, 0.8); }
+  Snd.fx('combo'); buzz([10, 24, 14]);
+  log('event', 'combo.found', cb.id + ' slots=' + cb.slots.join('-'));
+}
+// Имя связки: всплывает над диском, когда связка только что собралась.
+function drawBanner(c){
+  const b = G.banner; if (!b) return;
+  const age = G.t - b.at, LIFE = 1800; if (age > LIFE || age < 0){ G.banner = null; return; }
+  const C = COMBOS[b.id], col = FAM_COL[C.fam], name = C.name.toUpperCase();
+  const k = age < 170 ? 0.6 + 0.52 * easeOut(age / 170) : age < 260 ? 1.12 - 0.12 * (age - 170) / 90 : 1;
+  c.save(); c.globalAlpha = age > LIFE - 300 ? (LIFE - age) / 300 : 1;
+  c.translate(L.cx, G.D.cy - L.Rt - 30 - easeOut(age / LIFE) * 8); c.scale(k, k);
+  c.font = '900 17' + FONT; const teeth = C.teeth.slice(-2), iw = teeth.length * 21, w = c.measureText(name).width + iw + 30, h = 32;
+  c.shadowColor = col; c.shadowBlur = 16 * DPR; c.fillStyle = '#231a33'; rr(c, -w / 2, -h / 2, w, h, h / 2); c.fill(); c.shadowBlur = 0;
+  c.lineWidth = 2.5; c.strokeStyle = col; c.stroke();
+  let x = -w / 2 + 13;
+  for (const tp of teeth){ drawTooth(c, tp, 1, x + 9, 9, -Math.PI / 2, 0.6); x += 21; }
+  c.fillStyle = col; c.textAlign = 'left'; c.textBaseline = 'middle'; c.fillText(name, x + 4, 1);
+  c.restore();
+}
+// Разметка сборки поверх диска. Связка — дуга цвета семейства от первого зуба ко второму (пар — красный пунктир).
+// Над каждым кусачим зубом — сколько он снимет за оборот (укусы и догорание от него; сумма равна числу в ступице):
+// голубая плашка — укус по инею, золотая — в трещину, оранжевая — с догоранием. Галочка — попал в слабость глыбы,
+// крестик — свойство зуба здесь не сработало; вместо числа крестик — зуб кусает вхолостую, рядом причина картинкой.
 function drawLinks(c){
   const m = G.marks; if (!m || !G.run) return;
-  const N = CFG.SLOTS, Rb = L.Rb, pulse = 0.75 + 0.25 * Math.sin(G.t / 260);
+  const disc = G.run.disc, N = disc.length, lane = L.Rb * 0.58;
   c.save();
-  for (const b of m.burn){
-    const a0 = slotAngle(b.from) + 0.2, a1 = slotAngle(b.from) + Math.min(b.ticks, N - 0.4) * TAU / N + 0.12, r = L.Rt + 15 * L.ts;
-    c.strokeStyle = 'rgba(255,122,47,' + (0.55 * pulse) + ')'; c.lineWidth = 6; c.lineCap = 'round'; c.beginPath(); c.arc(L.cx, G.D.cy, r, a0, a1); c.stroke();
-    c.strokeStyle = 'rgba(255,224,138,' + (0.8 * pulse) + ')'; c.lineWidth = 2; c.beginPath(); c.arc(L.cx, G.D.cy, r, a0, a1); c.stroke();
+  for (const cb of m.combos){
+    const col = FAM_COL[COMBOS[cb.id].fam], fresh = G.banner && G.banner.key === cb.key ? clamp(1 - (G.t - G.banner.at) / 900, 0, 1) : 0, w = 4 + fresh * 3;
+    if (cb.slots.length < 2 || cb.slots[0] < 0) continue;                      // «В трещину» — одно гнездо, оно и так золотое
+    if (cb.id === 'bonfire'){ c.strokeStyle = INK; c.lineWidth = w + 3; c.beginPath(); c.arc(L.cx, G.D.cy, lane, 0, TAU); c.stroke(); c.strokeStyle = col; c.lineWidth = w; c.setLineDash([10, 7]); c.lineDashOffset = -G.t / 60; c.beginPath(); c.arc(L.cx, G.D.cy, lane, 0, TAU); c.stroke(); c.setLineDash([]); continue; }
+    const a = cb.slots[0], b = cb.slots[cb.slots.length - 1];
+    if ((cb.id === 'whet' || cb.id === 'razor') && (b - a + N) % N !== 1) arcLink(c, b, a, lane, col, w, null, true);   // точило стоит после зуба: короткая дуга без стрелки
+    else arcLink(c, a, b, lane, col, w);
   }
-  for (const b of m.boost) arcLink(c, (b.to - b.n + N) % N, b.to, Rb * 0.93, '#e0b400cc', 3.5);
-  for (const e of m.echo) arcLink(c, e.from, e.to, Rb * 0.8, '#8f5cf0', 3.5);
-  for (const f of m.frost) if (f.from >= 0) arcLink(c, f.from, f.to, Rb * 0.62, '#4cc3f0', 5);
-  for (const s of m.steam) if (s.from >= 0) arcLink(c, s.from, s.to, Rb * 0.62, PAL.danger, 4, [5, 6]);
+  for (const s of m.anti) if (s.slots[0] >= 0) arcLink(c, s.slots[0], s.slots[1], lane, PAL.danger, 4, [5, 7]);
   for (let i = 0; i < N; i++){
-    const s = m.slot[i], t = G.run.disc[i]; if (!t) continue;
-    const out = slotPos(i, L.Rt + 16 * L.ts), inn = slotPos(i, Rb * 0.42);
-    const fl = m.frost.find(f => f.to === i);
-    // цифра над зубом — сколько он укусит за оборот по этой глыбе; вместо неё крестик со словом, если укус пропадает
-    const hot = G.pv && G.pv.hot === i ? clamp(1 - (G.t - G.pv.hotAt) / 260, 0, 1) : 0, far = slotPos(i, L.Rt + 37 * L.ts);
-    if (s.bad === 'steam' || s.bad === 'block' || s.bad === 'bounce' || s.bad === 'armor'){ crossMark(c, out.x, out.y, PAL.danger); pill(c, far.x, far.y, BAD_WORD[s.bad], '#2a1420', '#ff9aa5', 10); }
-    else if (s.bad === 'fizz') crossMark(c, out.x, out.y, '#6d7594');
-    else if (!TEETH[t.type].setup){
-      pill(c, out.x, out.y, String(s.dmg), fl ? '#8fe3ff' : '#fff6e9', INK, 14 + hot * 6);
-      const bn = m.burn.find(b => b.from === i);
-      if (fl) pill(c, far.x, far.y, '×' + fl.mult, '#14182e', '#8fe3ff', 10);
-      else if (bn) pill(c, far.x, far.y, '+' + bn.pow * Math.min(bn.ticks, N), '#3a1808', '#ffb23e', 10);     // сколько догорит после укуса
-    }
-    if (s.plus) pill(c, inn.x, inn.y, '+' + s.plus, '#c9ee8a', INK, 11);
-    const bo = m.boost.find(b => b.to === i); if (bo && !s.plus) pill(c, inn.x, inn.y, '+' + bo.n * t.lvl, '#fff28a', INK, 11);
+    const s = m.slot[i], t = disc[i]; if (!t) continue;
+    const setup = !!TEETH[t.type].setup, val = s.dmg + s.burn, out = slotPos(i, L.Rt + 15 * L.ts), far = slotPos(i, L.Rt + 35 * L.ts);
+    const hot = G.pv && G.pv.hot === i ? clamp(1 - (G.t - G.pv.hotAt) / 260, 0, 1) : 0;
+    if (!setup && val > 0){
+      pill(c, out.x, out.y, String(val), s.crack ? '#ffd84a' : s.frost ? '#8fe3ff' : s.burn ? '#ffc46b' : '#fff6e9', INK, 14 + hot * 6);
+      const bx = out.x + 14, by = out.y + (Math.sin(out.a) > 0.3 ? 9 : -9);
+      if (s.bad || s.aff === 'immune') crossMark(c, bx, by, PAL.danger, 6.5); else if (s.aff === 'weak') checkMark(c, bx, by, 6.5);
+    } else if (s.bad || !setup) crossMark(c, out.x, out.y, s.bad === 'fizz' ? '#6d7594' : PAL.danger, 9.5);
+    if (s.bad && s.bad !== 'fizz') causeIcon(c, s.bad, far.x, far.y);
   }
   c.restore();
 }
@@ -1332,7 +1475,7 @@ function moodTarget(){
   const F = G.F, B = G.B;
   if (G.phase === 'broke') return 1;
   if (!F || !B || G.phase !== 'fight' || F.phase !== 'run') return 0;
-  const p = F.press / F.boss.limit, d = 1 - B.hpShown / F.boss.hp;
+  const p = F.press / F.limit, d = 1 - B.hpShown / F.boss.hp;
   const smug = clamp((p - d + 0.02) * 5, 0, 1) * clamp(p * 4, 0, 1);
   const fear = Math.max(clamp((d - p - 0.1) * 3, 0, 1), clamp((d - 0.62) * 4, 0, 1));
   return smug - fear;
@@ -1428,128 +1571,172 @@ function composeBoss(B){
     c.globalCompositeOperation = 'source-over';
   }
 }
+// --- язык значков на глыбе: чем брать и что не берёт ---
+// Кружок с зубом на слое: зелёный — этим зубом слой берётся (слабость), красный перечёркнутый — свойство этого зуба здесь не работает.
+// o.lit — такой зуб уже стоит на диске, o.pulse — 0…1 вспышка (зуб в руке, укус сработал или сорвался), o.locked — зуб ещё не открыт в мастерской.
+function drawToothChip(c, tp, x, y, r, kind, o){
+  o = o || {};
+  const weak = kind === 'weak', p = o.pulse || 0;
+  c.save(); c.translate(x, y); c.scale(1 + p * 0.4, 1 + p * 0.4);
+  if (o.lit || p > 0.02){ c.shadowColor = weak ? '#7be08a' : '#ff4d5e'; c.shadowBlur = (7 + 11 * p) * DPR; }
+  c.fillStyle = weak ? (o.lit ? '#2fae62' : '#1d6b40') : (o.lit ? '#c2304a' : '#6b1c2c');
+  c.beginPath(); c.arc(0, 0, r, 0, TAU); c.fill(); c.shadowBlur = 0;
+  c.lineWidth = 2; c.strokeStyle = weak ? '#c8f7d2' : '#ffb3bb'; c.stroke();
+  c.save(); if (o.locked) c.globalAlpha = 0.4; drawTooth(c, tp, 1, 0, r * 0.62, -Math.PI / 2, r / 20); c.restore();
+  if (!weak){ c.lineCap = 'round'; c.beginPath(); c.moveTo(-r * 0.6, r * 0.6); c.lineTo(r * 0.6, -r * 0.6); c.strokeStyle = INK; c.lineWidth = r * 0.44; c.stroke(); c.strokeStyle = '#ff4d5e'; c.lineWidth = r * 0.24; c.stroke(); }
+  if (o.locked){ c.fillStyle = '#fff6e9'; rr(c, r * 0.2, r * 0.25, r * 0.8, r * 0.62, 2); c.fill(); inkStroke(c, 1.5); c.strokeStyle = '#fff6e9'; c.lineWidth = 2; c.beginPath(); c.arc(r * 0.6, r * 0.25, r * 0.24, Math.PI, 0); c.stroke(); }
+  c.restore();
+}
+// Броня слоя: щит с числом — столько снимается с каждого укуса (сверло проходит насквозь).
+function drawArmorChip(c, n, x, y, r, pulse){
+  c.save(); c.translate(x, y); const k = r / 11 * (1 + (pulse || 0) * 0.4); c.scale(k, k);
+  c.fillStyle = '#9fb0cf'; c.beginPath(); c.moveTo(-9, -9); c.lineTo(9, -9); c.lineTo(9, 1); c.quadraticCurveTo(8, 9, 0, 12); c.quadraticCurveTo(-8, 9, -9, 1); c.closePath(); c.fill(); inkStroke(c, 2);
+  c.fillStyle = INK; c.font = '900 13' + FONT; c.textAlign = 'center'; c.textBaseline = 'middle'; c.fillText(String(n), 0, 0.5);
+  c.restore();
+}
+function pulseChip(key){ if (G.B) (G.B.pulse = G.B.pulse || {})[key] = G.t; }
+function chipPulse(B, key){ const t = B.pulse && B.pulse[key]; return t !== undefined ? clamp(1 - (G.t - t) / 450, 0, 1) : 0; }
+// Какой зуб игрок держит: перетаскивает или выбрал тапом.
+function heldTooth(){
+  const s = G.drag && G.drag.live ? G.drag : G.sel; if (!s || !G.run || G.phase !== 'build') return null;
+  if (s.src === 'offer') return G.run.offers[s.i] || null;
+  const t = G.run.disc[s.i]; return t ? t.type : null;
+}
+// Трещины глыбы: золотые разломы у места укуса. Сколько трещин — столько золотых гнёзд на диске: зуб в таком гнезде кусает вдвое.
+function drawCracks(c, B){
+  const n = B.boss.cracks.length; if (!n || B.dead) return;
+  const w = L.bossW, top = B.drawY, bot = B.drawY + L.bossH, fl = clamp(1 - (G.t - (B.crackAt === undefined ? -1e9 : B.crackAt)) / 380, 0, 1), glow = 0.5 + 0.5 * Math.sin(G.t / 240);
+  c.save(); c.beginPath(); c.rect(L.cx - w / 2 + 8, top + 6, w - 16, L.bossH - 6); c.clip(); c.lineCap = 'round'; c.lineJoin = 'round';
+  for (let i = 0; i < n; i++){
+    const u = n === 1 ? 0.45 : i / (n - 1) * 2 - 1;      // −1…1: где по ширине
+    let x, y, dx, dy;
+    if (B.carve){ const a = -Math.PI / 2 + u * 0.66; dx = Math.cos(a); dy = Math.sin(a); x = L.cx + dx * (L.Rc + 3); y = G.D.cy + dy * (L.Rc + 3); }
+    else { x = L.cx + u * 62; y = bot - 3; dx = u * 0.22; dy = -1; }
+    if (y < top + 10) continue;
+    const len = 40 + fl * 8, nx = -dy, ny = dx, pt = (p) => [x + dx * len * p[0] + nx * p[1], y + dy * len * p[0] + ny * p[1]];
+    c.beginPath();
+    [[0, 0], [0.2, 3.5], [0.38, -2.5], [0.56, 2.5], [0.78, -2], [1, 1.5]].forEach((p, j) => { const q = pt(p); if (j) c.lineTo(q[0], q[1]); else c.moveTo(q[0], q[1]); });
+    { const q0 = pt([0.38, -2.5]), q1 = pt([0.56, -9]), q2 = pt([0.7, -11]); c.moveTo(q0[0], q0[1]); c.lineTo(q1[0], q1[1]); c.lineTo(q2[0], q2[1]); }
+    c.strokeStyle = INK; c.lineWidth = 6; c.stroke();
+    c.shadowColor = '#ffd84a'; c.shadowBlur = (5 + 9 * Math.max(glow * 0.7, fl)) * DPR; c.strokeStyle = fl > 0.1 ? '#fff6c9' : '#ffd84a'; c.lineWidth = 2.6; c.stroke(); c.shadowBlur = 0;
+  }
+  c.restore();
+}
+// Глыба на экране: кадр-композит, трещины и таблички слоёв. Слева на слое — зелёные кружки «чем брать»,
+// справа — красные перечёркнутые «что не берёт» и щит брони. Кружок вспыхивает, когда такой зуб в руке или только что укусил.
 function drawBoss(c){
   const B = G.B; if (!B || B.hidden) return;
   B.drawY = B.y - B.kick;
   composeBoss(B);
-  const pr = DPR * scale, bx = L.cx - L.bossW / 2;
+  const pr = DPR * scale, bx = L.cx - L.bossW / 2, run = G.run;
   c.drawImage(B.comp, bx - B.pad, B.drawY - B.pad, B.comp.width / pr, B.comp.height / pr);
-  // значки свойств слоёв — в левой колонне, вне пропила
+  drawCracks(c, B);
+  const held = heldTooth(), r = 13, wave = 0.5 + 0.5 * Math.sin(G.t / 120);
+  const has = (tp) => !!run && run.disc.some(t => t && t.type === tp);
   for (let i = 0; i < B.boss.segs.length; i++){
-    const r = segRect(B, i), seg = B.boss.segs[i], tr = segTraits(i === B.si ? Object.assign({}, seg, { armor: B.armor }) : seg);
     if (G.F && i < B.si) continue;
-    const yy = B.drawY + Math.min(r.y1 - 15, r.y0 + (r.y1 - r.y0) * 0.72);
-    tr.slice(0, 3).forEach((t, k) => { const col = k < 2 ? bx + 17 + k * 25 : bx + L.bossW - 17; drawTrait(c, t[0], col, yy, 11, t[1]); });
+    const rc = segRect(B, i), seg = B.boss.segs[i], pl = segPlaque(seg), arm = i === B.si ? B.armor : seg.armor;
+    const yy = B.drawY + Math.min(rc.y1 - r - 5, rc.y0 + (rc.y1 - rc.y0) * 0.72);
+    const chip = (tp, kind, x) => drawToothChip(c, tp, x, yy, r, kind, { lit: has(tp), pulse: Math.max(held === tp ? 0.35 + 0.65 * wave : 0, chipPulse(B, tp + ':' + kind)), locked: !!run && run.unlocked.indexOf(tp) < 0 });
+    pl.weak.slice(0, 2).forEach((tp, k) => chip(tp, 'weak', bx + 7 + r + k * (r * 2 + 3)));
+    let k = 0;
+    pl.immune.slice(0, 1).forEach((tp) => chip(tp, 'immune', bx + L.bossW - 7 - r - (k++) * (r * 2 + 3)));
+    if (arm > 0) drawArmorChip(c, arm, bx + L.bossW - 7 - r - k * (r * 2 + 3), yy, r, chipPulse(B, 'armor'));
   }
 }
 
-// --- фон мастерской: стена-перфопанель, свет лампы, стойки станка, верстак и красная черта ---
+// --- фон мастерской: только настроение. Картина размыта и притушена, чтобы не спорить с глыбой и диском; поверх — свет на рабочую зону и рейки каретки ---
 const BG = { cv: document.createElement('canvas'), key: '' };
 function paintBackground(){
   const pr = DPR * scale; BG.cv.width = cv.width; BG.cv.height = cv.height; BG.key = cv.width + 'x' + cv.height;
   const c = BG.cv.getContext('2d'); c.setTransform(pr, 0, 0, pr, 0, 0);
   const bgi = art('bg');
+  c.fillStyle = '#150d1c'; c.fillRect(0, 0, W, H);
   if (bgi){
-    // картина мастерской: вписана с обрезкой, пол прижат к низу; середина притушена — там идёт игра
+    // размытие без ctx.filter (его нет в старых Safari): картинка сжимается в 4 и ещё в 4 раза и растягивается обратно
     const k = Math.max(W / bgi.naturalWidth, H / bgi.naturalHeight), iw = bgi.naturalWidth * k, ih = bgi.naturalHeight * k;
-    c.fillStyle = '#120b18'; c.fillRect(0, 0, W, H); c.drawImage(bgi, (W - iw) / 2, H - ih, iw, ih);
-    const g2 = c.createRadialGradient(L.cx, H * 0.42, 40, L.cx, H * 0.42, H * 0.62); g2.addColorStop(0, 'rgba(12,7,18,0.42)'); g2.addColorStop(1, 'rgba(12,7,18,0)'); c.fillStyle = g2; c.fillRect(0, 0, W, H);
+    const s1 = document.createElement('canvas'), s2 = document.createElement('canvas');
+    s1.width = Math.max(8, Math.round(W / 4)); s1.height = Math.max(8, Math.round(H / 4)); s2.width = Math.max(4, Math.round(W / 16)); s2.height = Math.max(4, Math.round(H / 16));
+    const c1 = s1.getContext('2d'), c2 = s2.getContext('2d'); c1.imageSmoothingQuality = 'high'; c2.imageSmoothingQuality = 'high';
+    c1.drawImage(bgi, (W - iw) / 2 / 4, (H - ih) / 4, iw / 4, ih / 4); c2.drawImage(s1, 0, 0, s2.width, s2.height);
+    c.imageSmoothingEnabled = true; c.imageSmoothingQuality = 'high'; c.drawImage(s2, 0, 0, W, H);
+    c.fillStyle = 'rgba(18,11,24,0.66)'; c.fillRect(0, 0, W, H);
   } else {
-  const g = c.createLinearGradient(0, 0, 0, H); g.addColorStop(0, PAL['wall-top']); g.addColorStop(1, PAL['wall-bot']); c.fillStyle = g; c.fillRect(0, 0, W, H);
-  c.fillStyle = '#ffffff0b'; for (let y = 14; y < H; y += 22) for (let x = 12 + ((y / 22) % 2) * 11; x < W; x += 22){ c.beginPath(); c.arc(x, y, 1.6, 0, TAU); c.fill(); }
-  const lg = c.createRadialGradient(L.cx, 20, 10, L.cx, 60, 330); lg.addColorStop(0, 'rgba(255,214,150,0.30)'); lg.addColorStop(1, 'rgba(255,214,150,0)'); c.fillStyle = lg; c.fillRect(0, 0, W, H);
-  // шестерни на стене — приглушённый декор мастерской
-  for (const [gx, gy, gr, n] of [[26, H * 0.36, 58, 10], [W - 10, H * 0.63, 76, 12], [W - 64, H * 0.2, 30, 8]]){
-    c.save(); c.translate(gx, gy); c.fillStyle = '#ffffff0a'; c.strokeStyle = '#00000030'; c.lineWidth = 3; c.beginPath();
-    for (let i = 0; i < n * 2; i++){ const a0 = i * Math.PI / n, r = i % 2 ? gr : gr * 0.82; c.lineTo(Math.cos(a0) * r, Math.sin(a0) * r); c.lineTo(Math.cos(a0 + Math.PI / n * 0.6) * r, Math.sin(a0 + Math.PI / n * 0.6) * r); }
-    c.closePath(); c.fill(); c.stroke(); c.restore();
-    c.save(); c.fillStyle = PAL['wall-bot']; c.globalAlpha = 0.5; c.beginPath(); c.arc(gx, gy, gr * 0.3, 0, TAU); c.fill(); c.restore();
+    const g = c.createLinearGradient(0, 0, 0, H); g.addColorStop(0, PAL['wall-top']); g.addColorStop(1, PAL['wall-bot']); c.fillStyle = g; c.fillRect(0, 0, W, H);
   }
-  }
-  // стойки станка
-  for (const sx of [-1, 1]){
-    const x = L.cx + sx * (L.Rt + 40);
-    c.fillStyle = '#4a4660'; rr(c, x - 7, L.cy0 - L.Rt - 30, 14, L.redY - L.cy0 + L.Rt + 34, 5); c.fill(); inkStroke(c, 3);
-    c.fillStyle = '#ffffff1c'; c.fillRect(x - 4, L.cy0 - L.Rt - 26, 3, L.redY - L.cy0 + L.Rt + 22);
-    c.fillStyle = '#20263f'; for (let y = L.cy0 - L.Rt - 12; y < L.redY - 8; y += 26){ c.beginPath(); c.arc(x, y, 2.3, 0, TAU); c.fill(); }
-  }
-  // верстак (на картине мастерской пол уже нарисован)
-  if (!bgi){ c.fillStyle = PAL.bench; c.fillRect(0, L.redY, W, H - L.redY + 2); c.fillStyle = PAL['bench-top']; c.fillRect(0, L.redY, W, 4); }
+  const lg = c.createRadialGradient(L.cx, L.cy0 - L.Rt, 30, L.cx, L.cy0 - L.Rt, H * 0.55); lg.addColorStop(0, 'rgba(255,220,170,0.13)'); lg.addColorStop(1, 'rgba(255,220,170,0)'); c.fillStyle = lg; c.fillRect(0, 0, W, H);
+  const vg = c.createRadialGradient(L.cx, H * 0.45, H * 0.3, L.cx, H * 0.45, H * 0.8); vg.addColorStop(0, 'rgba(8,5,12,0)'); vg.addColorStop(1, 'rgba(8,5,12,0.5)'); c.fillStyle = vg; c.fillRect(0, 0, W, H);
+  if (!bgi){ c.fillStyle = PAL.bench; c.fillRect(0, L.redY, W, H - L.redY + 2); }
 }
-// Красная черта и шкала оборотов до неё; danger — 0…1, насколько диск близко.
+// Красная черта и насечки оборотов на рейках; danger — 0…1, насколько диск близко.
 function drawRedLine(c, danger){
   const y = L.redY, pulse = 0.6 + 0.4 * Math.sin(G.t / (danger > 0.7 ? 90 : 300));
   c.save();
+  for (const sx of [-1, 1]){ const x = L.cx + sx * (L.Rt + 40); c.fillStyle = '#ffffff12'; rr(c, x - 3, L.cy0 - L.Rt - 18, 6, L.redY - L.cy0 + L.Rt + 18, 3); c.fill(); }   // рейки, по которым глыба давит каретку вниз
   c.strokeStyle = 'rgba(255,77,94,' + (0.35 + 0.6 * Math.max(danger, 0.25) * pulse) + ')'; c.lineWidth = 3 + danger * 3; c.setLineDash([14, 8]); c.lineDashOffset = -G.t / 40;
   c.beginPath(); c.moveTo(6, y - 2); c.lineTo(W - 6, y - 2); c.stroke(); c.setLineDash([]);
-  // насечки на стойках: один оборот — одна насечка пути каретки до черты
-  const F = G.F, boss = G.run && !G.run.over ? curBoss(G.run) : null;
+  // один оборот — одна насечка пути каретки до черты
+  const F = G.F, run = G.run, boss = run && !run.over ? curBoss(run) : null;
   if (boss){
-    const rots = boss.limit / CFG.SLOTS, done = F ? F.press / CFG.SLOTS : 0;
+    const N = run.disc.length, rots = (F ? F.limit : fightLimit(run.disc, boss)) / N, done = F ? F.press / N : 0;
     for (let r = 1; r <= rots; r++){
       const yy = L.cy0 + (r / rots) * L.travel, passed = r <= done + 0.01;
-      for (const sx of [-1, 1]){ const x = L.cx + sx * (L.Rt + 40); c.fillStyle = r === rots ? PAL.danger : passed ? '#ffffff30' : PAL.accent; rr(c, x - 9, yy - 2, 18, 4, 2); c.fill(); }
+      for (const sx of [-1, 1]){ const x = L.cx + sx * (L.Rt + 40); c.fillStyle = r === rots ? PAL.danger : passed ? '#ffffff26' : '#ffd98acc'; rr(c, x - 7, yy - 1.5, 14, 3, 1.5); c.fill(); }
     }
   }
   if (danger > 0.02){ const g = c.createLinearGradient(0, y - 70, 0, y); g.addColorStop(0, 'rgba(255,77,94,0)'); g.addColorStop(1, 'rgba(255,77,94,' + 0.3 * danger * pulse + ')'); c.fillStyle = g; c.fillRect(0, y - 70, W, 70); }
   c.restore();
 }
-// Каретка диска: перекладина между стойками, на ней ось.
+// Каретка диска: перекладина между рейками, на ней ось.
 function drawCarriage(c){
   const y = G.D.cy, x0 = L.cx - L.Rt - 40, x1 = L.cx + L.Rt + 40;
-  c.fillStyle = '#56607c'; rr(c, x0 - 12, y - 9, x1 - x0 + 24, 18, 6); c.fill(); inkStroke(c, 3);
-  c.fillStyle = '#ffffff26'; c.fillRect(x0 - 8, y - 6, x1 - x0 + 16, 4);
-  for (const x of [x0, x1]){ c.fillStyle = '#2a3150'; rr(c, x - 12, y - 14, 24, 28, 5); c.fill(); inkStroke(c, 3); }
+  c.fillStyle = '#4a4660'; rr(c, x0 - 6, y - 6, x1 - x0 + 12, 12, 6); c.fill(); inkStroke(c, 2.5);
+  for (const x of [x0, x1]){ c.fillStyle = '#2a3150'; rr(c, x - 9, y - 12, 18, 24, 5); c.fill(); inkStroke(c, 2.5); }
 }
 
-// Плашки над глыбой: толщина (сколько осталось пилить) и обороты до черты.
-function drawBossChips(c){
+// Строка над глыбой: сколько осталось пилить и сколько оборотов до красной черты. Урон за оборот — в ступице диска.
+function drawTopLine(c){
   const B = G.B, run = G.run; if (!B || !run || B.hidden) return;
-  const boss = B.boss, F = G.F, hp = Math.max(0, Math.ceil(B.hpShown)), rotLeft = F ? Math.max(0, (boss.limit - F.press) / CFG.SLOTS) : boss.limit / CFG.SLOTS;
-  const y = 19;
-  c.save(); c.font = '800 15px ui-rounded, "SF Pro Rounded", system-ui, sans-serif'; c.textBaseline = 'middle';
-  // толщина
-  let x = L.cx - 146; c.fillStyle = '#14182ed0'; rr(c, x, y - 13, 88, 26, 13); c.fill(); c.lineWidth = 2; c.strokeStyle = '#ffffff30'; c.stroke();
-  c.strokeStyle = '#ffd98a'; c.lineWidth = 2.4; c.lineCap = 'round'; c.beginPath(); c.moveTo(x + 16, y - 7); c.lineTo(x + 16, y + 7); c.moveTo(x + 12, y - 3); c.lineTo(x + 16, y - 7); c.lineTo(x + 20, y - 3); c.moveTo(x + 12, y + 3); c.lineTo(x + 16, y + 7); c.lineTo(x + 20, y + 3); c.stroke();
-  c.fillStyle = '#fff'; c.textAlign = 'left'; c.fillText(String(hp), x + 28, y + 1);
-  // обороты до черты
-  x = L.cx - 52; c.fillStyle = '#14182ed0'; rr(c, x, y - 13, 88, 26, 13); c.fill(); c.lineWidth = 2; c.strokeStyle = rotLeft < 2 && F ? PAL.danger : '#ffffff30'; c.stroke();
-  c.strokeStyle = PAL.danger; c.lineWidth = 2.4; c.beginPath(); c.arc(x + 16, y, 6.5, -Math.PI * 0.4, Math.PI * 1.2); c.stroke(); c.fillStyle = PAL.danger; poly(c, [x + 14, y - 10, x + 21, y - 6.5, x + 15, y - 2.5]); c.fill();
-  c.fillStyle = '#fff'; c.fillText((F ? rotLeft.toFixed(1) : String(Math.round(rotLeft))) + ' об', x + 28, y + 1);
-  // урон за оборот: при сборке — из репетиции (сумма цифр над зубьями и горения), в бою — за последний оборот
-  const per = F ? (F.lastRot >= 0 ? F.lastRot : null) : (G.marks ? G.marks.total : null), at = F ? F.rotShownAt : (G.totalAt || -1e9), pop = clamp(1 - (G.t - at) / 260, 0, 1);
-  x = L.cx + 42; c.fillStyle = '#3a2408e6'; rr(c, x - pop * 3, y - 13 - pop * 2, 104 + pop * 6, 26 + pop * 4, 13 + pop * 2); c.fill(); c.lineWidth = 2; c.strokeStyle = PAL.accent; c.stroke();
-  c.fillStyle = PAL.accent; c.font = '800 13px ui-rounded, "SF Pro Rounded", system-ui, sans-serif'; c.textAlign = 'center'; c.fillText('за оборот ' + (per === null ? '—' : per), x + 52, y + 1);
+  const F = G.F, N = run.disc.length, lim = F ? F.limit : fightLimit(run.disc, B.boss);
+  const hp = Math.max(0, Math.ceil(B.hpShown)), rotLeft = F ? Math.max(0, (lim - F.press) / N) : lim / N, hot = !!F && rotLeft < 2;
+  const y = 19, w = 236, x = L.cx - w / 2;
+  c.save(); c.textBaseline = 'middle'; c.textAlign = 'left';
+  c.fillStyle = '#14101ce0'; rr(c, x, y - 14, w, 28, 14); c.fill(); c.lineWidth = 2; c.strokeStyle = hot ? PAL.danger : '#ffffff24'; c.stroke();
+  c.fillStyle = '#ffffff24'; c.fillRect(L.cx - 1, y - 8, 2, 16);
+  const cell = (x0, label, value, col) => {
+    c.font = '700 11' + FONT; c.fillStyle = PAL.muted; c.fillText(label, x0, y + 1); const lw = c.measureText(label).width;
+    c.font = '900 16' + FONT; c.fillStyle = col; c.fillText(value, x0 + lw + 6, y + 1);
+  };
+  cell(x + 14, 'толщина', String(hp), '#fff6e9');
+  cell(L.cx + 12, 'оборотов', F ? rotLeft.toFixed(1) : String(Math.round(rotLeft)), hot ? '#ff9aa5' : '#fff6e9');
   c.restore();
 }
 
 // --- лоток с предложениями и подсказка ---
 function offerRect(i){ const n = G.run ? G.run.offers.length : 3, gap = n > 3 ? 6 : 10, w = Math.min(VIEW.CARD_W, (VW - 14 - (n - 1) * gap) / n), x0 = L.cx - (n * w + (n - 1) * gap) / 2; return { x: x0 + i * (w + gap), y: L.trayY, w, h: VIEW.CARD_H }; }
 function offersOpen(){ return G.phase === 'build' && G.run && G.run.picked < 0 && G.run.offers.length > 0; }
+// Карточка предложения: зуб и имя. Галочка в углу и зелёная рамка — слабость этой глыбы, крестик — эту глыбу зуб не берёт.
 function drawTray(c){
   const run = G.run; if (!run || G.phase !== 'build') return;
   c.save();
   if (!offersOpen()){
-    c.fillStyle = PAL.muted; c.font = '600 13px ui-rounded, "SF Pro Rounded", system-ui, sans-serif'; c.textAlign = 'center'; c.textBaseline = 'middle';
-    c.fillText(run.offers.length ? 'Зуб на месте. Переставляй зубья — и в бой.' : '', L.cx, L.trayY + L.trayH / 2);
+    if (run.offers.length && !G.info && !G.tut){ c.fillStyle = PAL.muted; c.font = '600 13' + FONT; c.textAlign = 'center'; c.textBaseline = 'middle'; c.fillText('Зубья можно переставлять', L.cx, L.trayY + L.trayH / 2); }
     c.restore(); return;
   }
   const boss = curBoss(run), locked = G.tut && G.tut.lockOffers;
   const appear = clamp((G.t - (G.offerAt || 0)) / 260, 0, 1);
   for (let i = 0; i < run.offers.length; i++){
-    const r = offerRect(i), tp = run.offers[i], good = boss.good.indexOf(tp) >= 0, sel = G.sel && G.sel.src === 'offer' && G.sel.i === i;
+    const r = offerRect(i), tp = run.offers[i], aff = bossAffinity(tp, boss), sel = G.sel && G.sel.src === 'offer' && G.sel.i === i;
     const dragged = G.drag && G.drag.live && G.drag.src === 'offer' && G.drag.i === i;
     const k = easeOut(clamp(appear * 1.4 - i * 0.2, 0, 1)), oy = (1 - k) * 60 - (sel ? 6 : 0);
     c.globalAlpha = locked ? 0.35 : 1;
     c.fillStyle = '#150d19'; rr(c, r.x, r.y + oy + 4, r.w, r.h, 14); c.fill();
-    const cg = c.createLinearGradient(0, r.y + oy, 0, r.y + oy + r.h); cg.addColorStop(0, sel ? '#5a4274' : '#45315c'); cg.addColorStop(1, sel ? '#3e2c52' : '#2c1f3c');
-    c.fillStyle = cg; rr(c, r.x, r.y + oy, r.w, r.h, 14); c.fill();
-    c.lineWidth = sel ? 3.5 : 2.5; c.strokeStyle = sel ? '#fff' : good ? PAL.accent : '#ffffff26'; c.stroke();
-    if (!dragged) drawTooth(c, tp, 1, r.x + r.w / 2, r.y + oy + 51, -Math.PI / 2, r.w < 100 ? 1.25 : 1.4);
-    c.fillStyle = PAL.ink; c.font = '800 14px ui-rounded, "SF Pro Rounded", system-ui, sans-serif'; c.textAlign = 'center'; c.textBaseline = 'alphabetic'; c.fillText(TEETH[tp].name, r.x + r.w / 2, r.y + oy + 72);
-    c.fillStyle = PAL.muted; c.font = '700 12px ui-rounded, "SF Pro Rounded", system-ui, sans-serif'; c.fillText(TEETH[tp].short, r.x + r.w / 2, r.y + oy + 87);
+    c.fillStyle = sel ? '#4d3a66' : '#35264a'; rr(c, r.x, r.y + oy, r.w, r.h, 14); c.fill();
+    c.lineWidth = sel ? 3.5 : 2.5; c.strokeStyle = sel ? '#fff' : aff === 'weak' ? '#7be08a' : '#ffffff22'; c.stroke();
+    if (!dragged) drawTooth(c, tp, 1, r.x + r.w / 2, r.y + oy + 49, -Math.PI / 2, r.w < 100 ? 1.25 : 1.4);
+    c.fillStyle = PAL.ink; c.font = '800 14' + FONT; c.textAlign = 'center'; c.textBaseline = 'alphabetic'; c.fillText(TEETH[tp].name, r.x + r.w / 2, r.y + oy + 73);
     if (!(G.save.seen || {})[tp] && !locked) pill(c, r.x + 23, r.y + oy + 2, 'новый', '#7be08a', INK, 10);
-    if (good){ c.fillStyle = PAL.accent; c.beginPath(); c.arc(r.x + r.w - 13, r.y + oy + 13, 9, 0, TAU); c.fill(); inkStroke(c, 2); c.strokeStyle = INK; c.lineWidth = 2.6; c.lineCap = 'round'; c.lineJoin = 'round'; c.beginPath(); c.moveTo(r.x + r.w - 17, r.y + oy + 13); c.lineTo(r.x + r.w - 14, r.y + oy + 16.5); c.lineTo(r.x + r.w - 8.5, r.y + oy + 9.5); c.stroke(); }
+    if (aff === 'weak') checkMark(c, r.x + r.w - 13, r.y + oy + 13, 9); else if (aff === 'immune') crossMark(c, r.x + r.w - 13, r.y + oy + 13, PAL.danger, 9);
     c.globalAlpha = 1;
   }
   c.restore();
@@ -1559,75 +1746,27 @@ function wrapLines(c, text, maxW){
   for (const w of words){ const t = cur ? cur + ' ' + w : w; if (c.measureText(t).width > maxW && cur){ lines.push(cur); cur = w; } else cur = t; }
   if (cur) lines.push(cur); return lines;
 }
-// Свойства слоя словами — для паспорта глыбы: [значок, число, короткая подпись].
-function segChips(seg){
-  const M = MATS[seg.mat], out = [];
-  if (seg.armor > 0) out.push(['armor', seg.armor, 'броня ' + seg.armor]);
-  if (M.flammable) out.push([M.burnMult ? 'flame2' : 'flame', 0, M.burnMult ? 'горит вдвое' : 'горит']);
-  if (M.brittle) out.push(['crack', 0, 'молот ×2']);
-  if (M.fireMult) out.push(['flame', 0, 'огонь ×' + M.fireMult]);
-  if (M.bouncy) out.push(['spring', 0, 'молот отскакивает']);
-  if (M.noFreeze) out.push(['nofreeze', 0, 'не морозится']);
-  if (!out.length) out.push(['', 0, 'не горит, не колется']);
-  return out;
+// Под диском — одна подсказка: шаг обучения или пояснение к выбранному зубу / глыбе (по тапу). Постоянного текста о глыбе нет:
+// её свойства показаны значками на ней самой.
+function tutText(){
+  const T = G.tut; if (!T) return '';
+  const st = G.run ? G.run.stage : 0;
+  if (T.step === 'pick') return st === 0 ? 'Лёд морозит глыбу: следующий зуб укусит втрое. Поставь лёд перед молотом.' : 'Эхо повторяет зуб перед собой. Поставь его сразу за молотом.';
+  if (T.step === 'move') return 'У глыбы трещина: зуб в золотом гнезде кусает вдвое. Перетащи туда молот.';
+  if (T.step === 'fight') return st === 0 ? 'Связка! Число в центре — сколько диск снимет за оборот. В бой!' : 'Три связки на одном диске. В бой!';
+  return '';
 }
-const TUT_TEXT = {
-  pick: 'Лёд морозит: следующий зуб укусит втрое. Поставь лёд перед молотом.',
-  fight: 'Цифры над зубьями — сколько каждый укусит за оборот. В бой!',
-  move: 'Скоба закрыла гнездо: молот под ней бьёт в щит. Перетащи его в свободное гнездо.',
-  offer: 'Теперь возьми ещё один зуб — и смотри, как меняются цифры.',
-};
-// Под диском: подсказка по выбранному зубу, подпись шага обучения или паспорт глыбы —
-// строка на слой (материал и свойства словами), скобы и ряд «берёт:» с зубьями-ответами (закрытые в мастерской — с замком).
 function drawInfo(c){
   if (G.phase !== 'build') return;
-  const room = L.trayY - L.infoY; if (room < 30) return;
-  const FONT = 'px ui-rounded, "SF Pro Rounded", system-ui, sans-serif';
+  const room = L.trayY - L.infoY - 4; if (room < 30) return;
+  const tt = tutText(), info = tt ? { title: '', text: tt, big: true } : G.info; if (!info) return;
   c.save(); c.textAlign = 'center'; c.textBaseline = 'top';
-  const info = G.tut && TUT_TEXT[G.tut.step] ? { title: '', text: TUT_TEXT[G.tut.step], big: true } : G.info;
-  if (info){
-    let y = L.infoY + Math.max(0, (room - 58) / 2);
-    if (info.title){ c.fillStyle = PAL.ink; c.font = '800 15' + FONT; c.fillText(info.title, L.cx, y); y += 20; }
-    c.fillStyle = info.big ? PAL.ink : PAL.muted; c.font = (info.big ? '700 14' : '600 13') + FONT;
-    for (const ln of wrapLines(c, info.text, W - 36).slice(0, 3)){ c.fillText(ln, L.cx, y); y += 18; }
-    c.restore(); return;
-  }
-  const run = G.run, boss = curBoss(run), n = boss.segs.length, rows = [], LAYER = n === 2 ? ['низ', 'верх'] : ['низ', 'середина', 'верх'];
-  for (let i = 0; i < n; i++) rows.push({ label: (n > 1 ? LAYER[i] + ' · ' : '') + MATS[boss.segs[i].mat].name, chips: segChips(boss.segs[i]) });
-  if (boss.shields.length) rows.push({ label: 'скобы', chips: [['', 0, boss.shields.length + (boss.shields.length === 1 ? ' гнездо закрыто' : ' гнезда закрыты') + ': укус оттуда — в щит']] });
-  const good = boss.good.length ? boss.good : (MATS[boss.segs[0].mat].good || []);
-  const gH = good.length ? 34 : 0, rowH = rows.length * 25 + gH <= room ? 25 : 21, maxRows = Math.max(1, Math.floor((room - gH) / rowH));   // тесно — строки ниже
-  while (rows.length > maxRows && rows.length > 1){        // совсем тесно — строки сливаются: скобы коротко, подпись слоя остаётся
-    const r = rows.pop(), to = rows[rows.length - 1];
-    if (r.label === 'скобы') to.chips = to.chips.concat([['', 0, 'скобы ×' + boss.shields.length + ' → щит']]); else { to.chips = to.chips.concat(r.chips).slice(0, 4); to.label = ''; }
-  }
-  let y = L.infoY + Math.max(0, (room - rows.length * rowH - gH) / 2);
-  c.textBaseline = 'middle'; c.textAlign = 'left';
-  for (const r of rows){
-    c.font = '700 13' + FONT;
-    let wsum = r.label ? c.measureText(r.label).width + 8 : 0; const ws = [];
-    for (const ch of r.chips){ const w = c.measureText(ch[2]).width + (ch[0] ? 30 : 16); ws.push(w); wsum += w + 5; }
-    const fit = Math.min(1, (W - 16) / (wsum - 5));          // строка шире экрана — сжимается целиком
-    c.save(); if (fit < 1){ c.translate(L.cx, 0); c.scale(fit, 1); c.translate(-L.cx, 0); }
-    let x = L.cx - (wsum - 5) / 2;
-    if (r.label){ c.fillStyle = PAL.muted; c.fillText(r.label, x, y + rowH / 2); x += c.measureText(r.label).width + 8; }
-    r.chips.forEach((ch, k) => {
-      c.fillStyle = '#14182ed8'; rr(c, x, y + 1.5, ws[k], rowH - 4, (rowH - 4) / 2); c.fill(); c.lineWidth = 1.5; c.strokeStyle = '#ffffff2e'; c.stroke();
-      if (ch[0]) drawTrait(c, ch[0], x + 11, y + rowH / 2, 8.5, ch[1]);
-      c.fillStyle = PAL.ink; c.fillText(ch[2], x + (ch[0] ? 23 : 8), y + rowH / 2 + 0.5); x += ws[k] + 5;
-    });
-    c.restore(); y += rowH;
-  }
-  if (good.length){                                  // чем брать: зубья-ответы; не купленные — притушены, с замком
-    c.font = '800 13' + FONT; const lw = c.measureText('берёт:').width, tot = lw + 8 + good.length * 34; let x = L.cx - tot / 2;
-    c.fillStyle = PAL.accent; c.fillText('берёт:', x, y + 17); x += lw + 8;
-    for (const tp of good){
-      const locked = run.unlocked.indexOf(tp) < 0;
-      c.globalAlpha = locked ? 0.4 : 1; drawTooth(c, tp, 1, x + 15, y + 28, -Math.PI / 2, 0.74); c.globalAlpha = 1;
-      if (locked){ c.fillStyle = '#fff6e9'; rr(c, x + 15, y + 15, 11, 9, 2); c.fill(); inkStroke(c, 1.5); c.strokeStyle = '#fff6e9'; c.lineWidth = 2; c.beginPath(); c.arc(x + 20.5, y + 15, 3.4, Math.PI, 0); c.stroke(); }
-      x += 34;
-    }
-  }
+  c.font = (info.big ? '700 14' : '600 13') + FONT;
+  const titleH = info.title ? 20 : 0, lines = wrapLines(c, info.text, W - 36).slice(0, Math.max(1, Math.floor((room - titleH) / 18)));
+  let y = L.infoY + Math.max(0, (room - titleH - lines.length * 18) / 2);
+  if (info.title){ c.fillStyle = PAL.ink; c.font = '800 15' + FONT; c.fillText(info.title, L.cx, y); y += titleH; c.font = '600 13' + FONT; }
+  c.fillStyle = info.big ? PAL.ink : PAL.muted;
+  for (const ln of lines){ c.fillText(ln, L.cx, y); y += 18; }
   c.restore();
 }
 
@@ -1660,6 +1799,7 @@ function drawNums(c){
     c.font = '900 ' + Math.round(n.size * pop) + 'px ui-rounded, "SF Pro Rounded", system-ui, sans-serif';
     c.lineWidth = Math.max(4, n.size * 0.22); c.strokeStyle = INK; c.strokeText(n.text, x, y); c.fillStyle = n.col; c.fillText(n.text, x, y);
     if (n.tag){ const ty = y - n.size * pop * 0.78; c.font = '900 ' + Math.round(n.size * 0.5 * pop) + 'px ui-rounded, "SF Pro Rounded", system-ui, sans-serif'; c.lineWidth = 4; c.strokeText(n.tag, x, ty); c.fillStyle = n.tagCol; c.fillText(n.tag, x, ty); }
+    if (n.label){ const ly = y - n.size * pop * (n.tag ? 1.24 : 0.84); c.font = '900 ' + Math.round(13 * pop) + FONT; c.lineWidth = 4; c.strokeText(n.label, x, ly); c.fillStyle = n.labelCol; c.fillText(n.label, x, ly); }   // имя сработавшей связки
   }
   c.restore(); G.nums = out;
 }
@@ -1730,63 +1870,65 @@ function discStr(d){ return d.map(x => x ? x.type + (x.lvl > 1 ? x.lvl : '') : '
 
 function enterBuild(){
   const run = G.run;
-  G.phase = 'build'; G.F = null; G.sel = null; G.drag = null; G.armed = false; G.info = null; G.fast = false;
+  G.phase = 'build'; G.F = null; G.sel = null; G.drag = null; G.armed = false; G.info = null; G.fast = false; G.marks = null; G.banner = null;
   G.snap = cloneRun(run);
   G.B = makeBossView(curBoss(run));
-  G.D.lunge = 0; G.D.lungeSlot = -1; G.D.broken = 0;
+  G.D.n = run.disc.length; G.D.lunge = 0; G.D.lungeSlot = -1; G.D.broken = 0;
   G.D.ang = ((G.D.ang % TAU) + TAU) % TAU; if (G.D.ang > Math.PI) G.D.ang -= TAU;
   G.offerAt = G.t + 250;
   setupTutorial(); analyze(); hud(); startPreview(900, false);
   if (run.offers.length) after(300, () => Snd.ui('offer'));
-  log('event', 'boss.start', 'stage=' + (run.stage + 1) + ' boss=' + curBoss(run).id + ' hp=' + curBoss(run).hp + ' limit=' + curBoss(run).limit + ' shields=' + curBoss(run).shields.join('/') + ' offers=' + run.offers.join(',') + ' retry=' + run.retry);
+  log('event', 'boss.start', 'stage=' + (run.stage + 1) + ' boss=' + curBoss(run).id + ' hp=' + curBoss(run).hp + ' limit=' + fightLimit(run.disc, curBoss(run)) + ' cracks=' + curBoss(run).cracks.join('/') + ' offers=' + run.offers.join(',') + ' retry=' + run.retry);
 }
 
-// --- обучение рукой: два первых боя первого забега ---
+// --- обучение рукой: два первых боя первого забега подводят к трём связкам (см. TUTORIAL в ядре) ---
+// Глыба 1: лёд в гнездо перед молотом — «Ледокол». Глыба 2: молот в золотое гнездо — «Разлом», затем эхо сразу за молотом — «Эхо».
 function setupTutorial(){
   const run = G.run; G.tut = null;
-  if (!run.tutorial || G.save.tutorialDone || run.retry) return;
-  if (run.stage === 0) G.tut = { step: 'pick', oi: 0, slot: 1, lockFight: true, lockOffers: false, born: G.t };
-  else if (run.stage === 1){
-    const boss = curBoss(run), N = CFG.SLOTS, from = run.disc.findIndex((t, i) => t && t.type === 'hammer' && boss.shields.indexOf(i) >= 0);
-    if (from >= 0){
-      let to = -1; for (let k = 1; k < N && to < 0; k++){ const s = (from + k) % N; if (!run.disc[s] && boss.shields.indexOf(s) < 0) to = s; }
-      G.tut = { step: 'move', from, to, lockFight: true, lockOffers: true, born: G.t };
-    } else G.tut = { step: 'offer', lockFight: true, lockOffers: false, born: G.t };
-  }
-  if (G.tut) log('event', 'tutorial.step', G.tut.step);
+  if (!run.tutorial || G.save.tutorialDone || run.retry || run.stage >= TUTORIAL.bosses.length) return;
+  const slot = TUTORIAL.slots[run.stage], base = { oi: 0, slot, lockFight: true, born: G.t };
+  if (!pickKind(run, 0, slot)) return;
+  const to = curBoss(run).cracks[0], from = run.disc.findIndex(t => t && t.type === 'hammer');
+  if (run.stage === 1 && from >= 0 && to !== undefined && from !== to && to !== slot && !run.disc[to]) G.tut = Object.assign(base, { step: 'move', from, to, lockOffers: true });
+  else G.tut = Object.assign(base, { step: 'pick', lockOffers: false });
+  log('event', 'tutorial.step', G.tut.step);
 }
 function tutAllows(a){
   const T = G.tut; if (!T) return true;
   if (T.step === 'pick') return a.a === 'pick' && a.oi === T.oi && a.slot === T.slot;
-  if (T.step === 'move') return a.a === 'move' && a.from === T.from && curBoss(G.run).shields.indexOf(a.to) < 0;
+  if (T.step === 'move') return a.a === 'move' && a.from === T.from && a.to === T.to;
   return true;
 }
 function tutAdvance(what){
   const T = G.tut; if (!T) return;
   if (what === 'fight'){ G.tut = null; return; }
   if (T.step === 'pick' && what === 'pick'){ T.step = 'fight'; T.lockFight = false; T.born = G.t; }
-  else if (T.step === 'move' && what === 'move'){ T.step = 'offer'; T.lockOffers = false; T.born = G.t; G.offerAt = G.t; }
-  else if (T.step === 'offer' && what === 'pick'){ T.step = 'fight'; T.lockFight = false; T.born = G.t; }
+  else if (T.step === 'move' && what === 'move'){ T.step = 'pick'; T.lockOffers = false; T.born = G.t; G.offerAt = G.t; }
   else return;
   log('event', 'tutorial.step', T.step); hud();
 }
 function tutNudge(){ if (G.tut) G.tut.nudge = G.t; Snd.ui('no'); }
 
 // --- действия сборки (их зовут и палец, и дебаг-хук) ---
-const MAT_TEXT = { wood: 'Дерево горит.', ice: 'Лёд не морозится и не горит: молот колет вдвое, огонь плавит втрое.', stone: 'Камень хрупкий: молот вдвое.', metal: 'Металл не горит и не колется.',
-  rubber: 'Резина горит. Молот отскакивает, пока её не заморозить.', resin: 'Смола горит вдвое жарче.', crystal: 'Кристалл хрупкий: молот вдвое.' };
-const BAD_WORD = { steam: 'пар', block: 'щит', bounce: 'отскок', armor: 'броня' };
-const BAD_TEXT = { block: ' Сейчас под скобой — бьёт вхолостую.', bounce: ' От резины отскакивает: сначала заморозь.', steam: ' Пар: огонь и иней гасят друг друга.', armor: ' Броня съедает весь укус.' };
+const MAT_TEXT = { wood: 'Дерево горит: огонь поджигает его на 4 такта.', ice: 'Лёд: молот колет вдвое, огонь плавит втрое. Заморозить нельзя.', stone: 'Камень хрупкий: молот колет вдвое. Не горит.',
+  metal: 'Металл не горит и не колется.', rubber: 'Резина горит. Молот отскакивает, пока её не заморозить.', resin: 'Смола горит вдвое жарче.', crystal: 'Кристалл хрупкий: молот колет вдвое. Не горит.' };
+const BAD_TEXT = { bounce: ' От резины отскакивает: сначала заморозь.', steam: ' Пар: огонь и иней гасят друг друга.', armor: ' Броня съедает весь укус.' };
+// Пояснение по тапу: зуб (описание, почему не работает, в какой связке стоит) или глыба.
 function infoTooth(tp, lvl, slot){
-  let text = TEETH[tp].desc;
-  if (slot >= 0 && G.marks){ const b = G.marks.slot[slot].bad; if (b === 'fizz') text += tp === 'ice' ? ' Эта глыба не морозится.' : ' Перед ним некого повторять.'; else if (BAD_TEXT[b]) text += BAD_TEXT[b]; }
-  else if (slot < 0 && G.run && curBoss(G.run).good.indexOf(tp) >= 0) text += ' Хорош против этой глыбы.';
+  let text = TEETH[tp].desc; const boss = G.run && !G.run.over ? curBoss(G.run) : null;
+  const s = slot >= 0 && G.marks ? G.marks.slot[slot] : null;
+  if (s){
+    const cb = G.marks.combos.find(x => x.slots.indexOf(slot) >= 0);
+    if (s.bad === 'fizz') text += tp === 'ice' ? ' Эта глыба не морозится.' : tp === 'echo' ? ' Перед ним некого повторять.' : ' Здесь не разгорится.';
+    else if (BAD_TEXT[s.bad]) text += BAD_TEXT[s.bad];
+    else if (cb) text = 'Связка «' + COMBOS[cb.id].name + '». ' + COMBOS[cb.id].desc;
+  } else if (slot < 0 && boss){ const a = bossAffinity(tp, boss); if (a === 'weak') text += ' Слабость этой глыбы.'; else if (a === 'immune') text += ' Эту глыбу не берёт.'; }
   G.info = { title: TEETH[tp].name + (lvl > 1 ? ' · уровень ' + lvl : ''), text };
 }
 function infoBoss(){
   const boss = curBoss(G.run); let text = '';
-  boss.segs.forEach(s => { text += MAT_TEXT[s.mat] + (s.armor ? ' Броня ' + s.armor + ': каждый укус слабее на ' + s.armor + '.' : '') + ' '; });
-  if (boss.shields.length) text += 'Скобы на диске: зуб в таком гнезде бьёт вхолостую (кроме сверла).';
+  boss.segs.forEach(s => { text += MAT_TEXT[s.mat] + (s.armor ? ' Броня ' + s.armor + ': каждый укус слабее на ' + s.armor + ', сверло проходит насквозь.' : '') + ' '; });
+  if (boss.cracks.length) text += 'Трещина: зуб в золотом гнезде кусает вдвое.';
   G.info = { title: boss.name, text: text.trim() };
 }
 function doPick(oi, slot){
@@ -1802,7 +1944,7 @@ function doPick(oi, slot){
   if (kind === 'merge'){ num(p.x, p.y - 26, 'уровень ' + G.run.disc[slot].lvl, { size: 17, col: '#ffd84a', vx: 0 }); buzz([12, 30, 12]); } else buzz(12);
   Snd.ui(kind === 'merge' ? 'merge' : 'place');
   log('input', 'pick', tp + ' → slot ' + slot + ' (' + kind + ')');
-  G.sel = null; G.armed = false; analyze(); startPreview(260, true); infoTooth(tp, G.run.disc[slot].lvl, slot); tutAdvance('pick'); hud();
+  G.sel = null; G.armed = false; analyze(true); startPreview(260, true); infoTooth(tp, G.run.disc[slot].lvl, slot); tutAdvance('pick'); hud();
   return true;
 }
 function doMove(a, b){
@@ -1815,7 +1957,7 @@ function doMove(a, b){
   if (kind === 'merge'){ sparks(p.x, p.y, 22, '#ffd84a', 220); num(p.x, p.y - 26, 'уровень ' + r.disc[b].lvl, { size: 17, col: '#ffd84a', vx: 0 }); Snd.ui('merge'); buzz([12, 30, 12]); }
   else { Snd.ui('swap'); buzz(8); }
   log('input', 'move', a + (kind === 'merge' ? ' + ' : ' ↔ ') + b);
-  G.sel = null; analyze(); startPreview(260, true); if (G.run.disc[b]) infoTooth(G.run.disc[b].type, G.run.disc[b].lvl, b); tutAdvance('move'); hud();
+  G.sel = null; analyze(true); startPreview(260, true); if (G.run.disc[b]) infoTooth(G.run.disc[b].type, G.run.disc[b].lvl, b); tutAdvance('move'); hud();
   return true;
 }
 // «Другая тройка»: заменить предложенные зубья (улучшение из мастерской, раз за забег).
@@ -1836,16 +1978,33 @@ function doReset(){
 // Запустить репетицию оборота: через delay мс огонёк пробежит по гнёздам; snd — с тихими нотами зубьев (после хода игрока).
 function startPreview(delay, snd){ G.pv = { at: G.t + (delay || 0), i: 0, hot: -1, hotAt: 0, snd: !!snd }; }
 function contactY(kerf){ return G.D.cy - L.Rc - (L.bossH - kerf); }       // верх глыбы при глубине пропила kerf
-function tickDur(ev){ const rot = Math.floor(ev.t / CFG.SLOTS), k = Math.max(CFG.MIN_BITE_MS / CFG.BITE_MS, 1 - CFG.ACCEL * rot); return (ev.type ? CFG.BITE_MS : CFG.EMPTY_MS) * k; }
+function tickDur(ev){ const rot = Math.floor(ev.t / slotN()), k = Math.max(CFG.MIN_BITE_MS / CFG.BITE_MS, 1 - CFG.ACCEL * rot); return (ev.type ? CFG.BITE_MS : CFG.EMPTY_MS) * k; }
+// Связки диска по гнёздам, где они срабатывают: из разбора при сборке; на одно гнездо — самая громкая.
+function comboTags(){ const out = {}; if (G.marks) for (const id of COMBO_RANK.slice().reverse()) for (const cb of G.marks.combos) if (cb.id === id) out[cb.at] = id; return out; }
+// Связка, сработавшая на этом укусе: что обещал разбор (F.tags) и что подтвердил сам укус.
+function liveCombo(ev, a){
+  const id = G.F.tags[ev.slot]; if (!id) return '';
+  if (id === 'rift') return a.frost && a.crack ? id : a.frost ? 'frost' : a.crack ? 'crack' : '';
+  if (COMBOS[id].fam === 'ice') return a.frost ? id : '';
+  if (COMBOS[id].fam === 'echo') return ev.acts.some(q => q.k === 'echo') ? id : '';
+  if (id === 'crack') return a.crack ? id : '';
+  if (id === 'oilfire') return ev.acts.some(q => q.k === 'ignite' && q.oil) ? id : '';
+  return id;
+}
+// Связка впервые сработала в бою — попадает в коллекцию («Как играть»).
+function noteCombo(id){
+  const got = G.save.combos = G.save.combos || {}; if (got[id]) return;
+  got[id] = 1; save(); toast('Новая связка: «' + COMBOS[id].name + '»'); log('event', 'combo.new', id);
+}
 function startFight(){
   if (G.phase !== 'build' || G.screen !== 'game') return false;
   if (G.tut && G.tut.lockFight){ tutNudge(); return false; }
   if (offersOpen() && !G.armed){ G.armed = true; toast('Зуб не взят. Нажми ещё раз — пойдём так.'); Snd.ui('no'); return false; }
   const boss = curBoss(G.run), res = simFight(G.run.disc, boss);
-  G.F = { boss, res, ev: res.events, i: 0, phase: 'intro', t0: G.t, tickStart: 0, impact: false, press: 0, grown: new Array(CFG.SLOTS).fill(0),
+  G.F = { boss, res, ev: res.events, i: 0, phase: 'intro', t0: G.t, tickStart: 0, impact: false, press: 0, grown: new Array(G.run.disc.length).fill(0), n: G.run.disc.length, limit: fightLimit(G.run.disc, boss), tags: comboTags(), sumAt: -1e9,
     rotSum: 0, lastRot: -1, rotShownAt: 0, slowmos: 0, frostDst: -1, frostMult: 0, frostBad: false, link: null, startY: G.B.y, dangerAt: -1, burnAcc: 0 };
   G.save.seen = G.save.seen || {}; for (const tp of G.run.offers) G.save.seen[tp] = 1;      // эти зубья игрок уже видел: метка «новый» больше не нужна
-  G.phase = 'fight'; G.sel = null; G.drag = null; G.info = null; G.combos = 0;
+  G.phase = 'fight'; G.sel = null; G.drag = null; G.info = null; G.banner = null; G.combos = 0;
   Snd.init(); Snd.ui('start'); Snd.motorOn();
   log('event', 'fight.start', 'boss=' + boss.id + ' hp=' + boss.hp + ' disc=' + discStr(G.run.disc) + ' → ' + (res.win ? 'win' : 'lose') + ' ticks=' + res.ticks);
   tutAdvance('fight'); hud();
@@ -1887,17 +2046,14 @@ function impact(ev){
     else if (a.k === 'steam'){ fxSteam(x, y); D.pop[ev.slot] = 0.5; lungeTooth(ev.slot, 5); }
     else if (a.k === 'ignite'){
       Snd.fx('ignite'); for (let i = 0; i < 18; i++) part({ k: 'flame', x: x + fr(-L.Rc, L.Rc), y: y + fr(0, 40), vx: fr(-60, 60), vy: fr(-240, -90), size: fr(7, 14), life: fr(350, 700), g: -260 });
-      ring(x, y, '#ff8a2a', 10, 100, 380, 6);
+      ring(x, y, '#ff8a2a', 10, 100, 380, 6); if (!a.oil && !a.hot) pulseChip('fire:weak');
     }
-    else if (a.k === 'block'){
-      Snd.fx('block'); lungeTooth(ev.slot, -6); sparks(x, y, 14, '#e6eefc', 300); ring(x, y, '#cfd7e6', 6, 40, 260, 4); D.pop[ev.slot] = 0.3;
-      num(x, y - 20, 'щит', { size: 17, col: '#b8c3dc', life: 650 }); G.shake = Math.max(G.shake, 3);
-    }
+    else if (a.k === 'noburn'){ puffs(x, y + 6, 4, '#8d8798', { s: 6, w: 14, vy: -90 }); pulseChip('fire:immune'); }      // огонь укусил, но материал не загорелся
     else if (a.k === 'bounce'){
       Snd.fx('bounce'); lungeTooth(ev.slot, -12); ring(x, y, '#7fe0ff', 8, 60, 320, 5); B.kick = Math.max(B.kick, 7);
-      num(x, y - 20, 'боинг', { size: 17, col: '#7fe0ff', life: 650 });
+      num(x, y - 20, 'боинг', { size: 17, col: '#7fe0ff', life: 650 }); pulseChip('hammer:immune');
     }
-    else if (a.k === 'fizz'){ Snd.fx('fizz'); puffs(x, y, 3, '#9aa3c7', { s: 6, w: 10 }); D.pop[ev.slot] = 0.2; }
+    else if (a.k === 'fizz'){ Snd.fx('fizz'); puffs(x, y, 3, '#9aa3c7', { s: 6, w: 10 }); D.pop[ev.slot] = 0.2; if (a.why === 'noFreeze') pulseChip('ice:immune'); }
     else if (a.k === 'oil'){
       Snd.fx('oil'); lungeTooth(ev.slot, 7); D.pop[ev.slot] = 0.5;
       for (let i = 0; i < 16; i++) part({ k: 'drop', x: x + fr(-12, 12), y, vx: fr(-170, 170), vy: fr(-330, -120), size: fr(2.5, 5), col: frnd() < 0.3 ? '#f2b63c' : '#2a2438', life: fr(450, 800), g: 1000 });
@@ -1908,8 +2064,8 @@ function impact(ev){
       F.link = { from: a.from, to: ev.slot, col: '#b58cff', until: G.t + 260 };
     }
     else if (a.k === 'shred'){
-      Snd.fx('shred'); sparks(x, y, 18, '#ffd24a', 360);
-      const r = segRect(B, B.si); num(L.cx - L.bossW / 2 + 17, B.y + r.y0 + (r.y1 - r.y0) * 0.72 - 16, '−1', { size: 16, col: '#cfd7e6', vx: 0, vy: -50, life: 700 });
+      Snd.fx('shred'); sparks(x, y, 18, '#ffd24a', 360); pulseChip('armor');
+      const r = segRect(B, B.si); num(L.cx + L.bossW / 2 - 19, B.y + r.y0 + (r.y1 - r.y0) * 0.72 - 18, '−1', { size: 16, col: '#cfd7e6', vx: 0, vy: -50, life: 700 });
     }
     else if (a.k === 'seg'){
       const old = boss.segs[a.si - 1].mat;
@@ -1918,7 +2074,7 @@ function impact(ev){
       log('event', 'layer.break', old + ' → ' + boss.segs[a.si].mat);
     }
   }
-  F.rotSum += total;
+  if (total){ F.rotSum += total; F.sumAt = G.t; }
   B.hpT = ev.hp; B.kerfT = kerfOf(ev, boss, B); B.frostT = ev.frozen ? 1 : 0; B.burnT = ev.burnLeft > 0 ? 1 : 0; B.oilT = ev.oil ? 1 : 0; B.si = ev.si; B.armor = ev.armor;
   if (!ev.frozen){ F.frostDst = -1; }
   if (ev.hp <= 0) startSplit();
@@ -1936,17 +2092,21 @@ function fxBite(ev, a){
   if (a.tp === 'wedge' && !ev.acts.some(q => q.k === 'echo')) F.grown[ev.slot] = Math.min(CFG.WEDGE_MAX_GROW, F.grown[ev.slot] + 1);
   if (a.steam) fxSteam(x, y);
   if (dmg <= 0){                                    // броня съела всё
-    Snd.fx('block'); sparks(x, y, 8, '#e6eefc', 240); num(x + fr(-16, 16), y - 16, '0', { size: 20, col: '#8d98b0', life: 600 });
+    Snd.fx('block'); sparks(x, y, 8, '#e6eefc', 240); num(x + fr(-16, 16), y - 16, '0', { size: 20, col: '#8d98b0', life: 600 }); pulseChip('armor');
     return;
   }
   B.kick = Math.max(B.kick, Math.min(18, 3 + dmg * 0.9)); B.flash = Math.max(B.flash, Math.min(0.8, 0.14 + dmg * 0.04)); B.hurt = Math.max(B.hurt, clamp(0.25 + dmg / CFG.BIG_HIT * 0.6, 0, 1));
   G.shake = Math.max(G.shake, Math.min(15, 1.5 + dmg * 0.7));
   chips(a.mat, x, y, Math.min(34, 4 + Math.round(dmg * 1.5)), 0.8 + Math.min(1.3, dmg / 12));
   // цифра удара: размер — от урона, цвет и метка — от причины
-  let col = '#fff', tag = '', tagCol = '#fff';
-  if (a.mult > 1){ tag = '×' + a.mult; tagCol = a.frost ? '#8fe3ff' : a.melt ? '#ff9a4a' : '#ffe14d'; col = tagCol; }
+  let col = '#fff', tag = '', tagCol = '#fff', label = '', labelCol = '#fff';
+  if (a.mult > 1){ tag = '×' + a.mult; tagCol = a.crack ? '#ffd84a' : a.frost || a.efrost ? '#8fe3ff' : a.melt ? '#ff9a4a' : '#ffe14d'; col = tagCol; }
   else if (a.tp === 'fire') col = '#ffc46b';
-  num(x + (a.hit ? 26 : fr(-14, 14)), y - 14 - (a.hit ? 12 : 0), dmg, { size: 22 + Math.min(28, dmg * 1.3), col, tag, tagCol, life: big ? 1100 : 850 });
+  const cid = a.hit === 0 ? liveCombo(ev, a) : '';
+  if (cid){ noteCombo(cid); if (Math.floor(ev.t / F.n) < 2){ label = COMBOS[cid].name.toUpperCase(); labelCol = FAM_COL[COMBOS[cid].fam]; } }   // имя связки — на первых двух оборотах
+  num(x + (a.hit ? 26 : fr(-14, 14)), y - 14 - (a.hit ? 12 : 0), dmg, { size: 22 + Math.min(28, dmg * 1.3), col, tag, tagCol, label, labelCol, life: big ? 1100 : 850 });
+  if (a.brittle) pulseChip('hammer:weak'); if (a.melt) pulseChip('fire:weak'); if (a.pierce) pulseChip('drill:weak');     // слабость сработала — её значок на глыбе вспыхивает
+  if (a.crack){ B.crackAt = G.t; sparks(x, y, 10, '#ffd84a', 320); }
   Snd.mat(a.mat, dmg); Snd.tooth(a.tp, ev.slot, dmg);
   if (a.tp === 'hammer') ring(x, y, '#ffcf40', 8, 50 + Math.min(60, dmg * 3), 300, 6);
   if (a.tp === 'fire') for (let i = 0; i < 8; i++) part({ k: 'flame', x: x + fr(-16, 16), y: y + fr(-4, 10), vx: fr(-80, 80), vy: fr(-220, -80), size: fr(6, 11), life: fr(280, 520), g: -200 });
@@ -1965,10 +2125,10 @@ function fxBite(ev, a){
   } else if (big){ hitstop(CFG.HITSTOP_MS); buzz(16); }
 }
 function endRotation(ev){
-  const F = G.F, rot = Math.floor(ev.t / CFG.SLOTS);
+  const F = G.F, rot = Math.floor(ev.t / F.n);
   F.lastRot = F.rotSum; F.rotSum = 0; F.rotShownAt = G.t;
   Snd.fx('rot', { f: 523 * Math.pow(2, Math.min(rot, 12) / 12) });
-  const left = (F.boss.limit - ev.press) / CFG.SLOTS;
+  const left = (F.limit - ev.press) / F.n;
   if (left <= 2 && left > 0 && G.B.hpT > 0){ Snd.fx('danger'); buzz(30); }
 }
 function startSplit(){
@@ -1976,7 +2136,7 @@ function startSplit(){
   G.phase = 'split'; F.phase = 'done'; B.dead = true; B.hpT = 0; B.hpShown = 0; B.kerf = B.kerfT = L.bossH; B.frost = 0; B.frostT = 0; B.burnT = 0; B.flash = 0; B.kick = 0;
   B.y = contactY(L.bossH); B.drawY = B.y; B.carve = true;
   Snd.motorOff(); Snd.fx('split'); buzz([30, 40, 90]);
-  log('fx.start', 'split', boss.id); log('event', 'fight.win', 'boss=' + boss.id + ' ticks=' + (F.i + 1) + '/' + boss.limit + ' combos=' + G.combos);
+  log('fx.start', 'split', boss.id); log('event', 'fight.win', 'boss=' + boss.id + ' ticks=' + (F.i + 1) + '/' + F.limit + ' combos=' + G.combos);
   if (!G.quiet){
     composeBoss(B);
     const snap = document.createElement('canvas'); snap.width = B.comp.width; snap.height = B.comp.height; snap.getContext('2d').drawImage(B.comp, 0, 0);
@@ -2027,18 +2187,21 @@ function update(dt){
   const D = G.D, B = G.B, k = (ms) => 1 - Math.exp(-dt / ms);
   for (let i = G.timers.length - 1; i >= 0; i--) if (G.timers[i].at <= G.t){ const fn = G.timers[i].fn; G.timers.splice(i, 1); fn(); }
   D.lunge *= Math.exp(-dt / 75); G.shake *= Math.exp(-dt / 110); G.flash *= Math.exp(-dt / 110);
-  for (let i = 0; i < CFG.SLOTS; i++){ D.pop[i] *= Math.exp(-dt / 130); D.glow[i] *= Math.exp(-dt / 320); }
+  for (let i = 0; i < D.pop.length; i++){ D.pop[i] *= Math.exp(-dt / 130); D.glow[i] *= Math.exp(-dt / 320); }
   if (!G.run || !B) return;
   if (G.phase === 'build'){
     D.cy = lerp(D.cy, L.cy0, k(120)); D.ang = lerp(D.ang, 0, k(140));
     const ty = L.bossTop0 + Math.sin(G.t / 700) * 3;
     B.vy += (ty - B.y) * 0.00018 * dt; B.vy *= Math.exp(-dt / 160); B.y += B.vy * dt; if (Math.abs(B.y - ty) < 0.3 && Math.abs(B.vy) < 0.002) B.y = ty;
-    B.kerf = 0; B.carve = false; B.hpShown = B.boss.hp; B.mood = lerp(B.mood, 0, k(200));
+    B.kerf = 0; B.carve = false; B.hpShown = B.boss.hp;
+    const ht = heldTooth(), ha = ht ? bossAffinity(ht, B.boss) : '';      // зуб в руке: глыба боится своей слабости и ухмыляется бесполезному зубу
+    B.mood = lerp(B.mood, ha === 'weak' ? -0.75 : ha === 'immune' ? 0.8 : 0, k(200));
+    const PN = G.run.disc.length;
     const P = G.pv;                                   // репетиция оборота: зубья по очереди «подпрыгивают» в порядке укусов
     if (P && G.t >= P.at){
       const upto = Math.floor((G.t - P.at) / VIEW.PV_STEP);
-      while (P.i <= upto && P.i < CFG.SLOTS){ const i = P.i++; if (G.run.disc[i] && !(G.drag && G.drag.live)){ D.pop[i] = Math.max(D.pop[i], 0.5); P.hot = i; P.hotAt = G.t; if (P.snd) Snd.tone(Snd.note(i), 0.08, { type: 'triangle', g: 0.05 }); } }
-      if (P.i >= CFG.SLOTS && G.t - P.at > VIEW.PV_EVERY) startPreview(0, false);
+      while (P.i <= upto && P.i < PN){ const i = P.i++; if (G.run.disc[i] && !(G.drag && G.drag.live)){ D.pop[i] = Math.max(D.pop[i], 0.5); P.hot = i; P.hotAt = G.t; if (P.snd) Snd.tone(Snd.note(i), 0.08, { type: 'triangle', g: 0.05 }); } }
+      if (P.i >= PN && G.t - P.at > VIEW.PV_EVERY) startPreview(0, false);
     }
   } else if (G.phase === 'fight') updateFight(dt);
   else if (G.phase === 'broke'){ B.y = lerp(B.y, L.redY - L.bossH, k(160)); }
@@ -2052,7 +2215,7 @@ function update(dt){
   }
 }
 function updateFight(dt){
-  const F = G.F, B = G.B, D = G.D, boss = F.boss, step = TAU / CFG.SLOTS;
+  const F = G.F, B = G.B, D = G.D, boss = F.boss, step = TAU / F.n;
   if (F.phase === 'intro'){
     const p = (G.t - F.t0) / CFG.INTRO_MS, target = contactY(0);
     B.y = lerp(F.startY, target, easeIn(p)); D.cy = lerp(D.cy, L.cy0, 0.3);
@@ -2069,20 +2232,20 @@ function updateFight(dt){
     if (!ev){ startBreak(); return; }
     const dur = tickDur(ev), prog = (G.t - F.tickStart) / dur;
     if (!F.impact && prog >= VIEW.IMPACT_AT){ F.impact = true; G.quiet = prog > 3; impact(ev); G.quiet = false; if (G.phase !== 'fight') return; }
-    if (prog >= 1){ F.i++; F.tickStart += dur; F.impact = false; if (ev.slot === CFG.SLOTS - 1) endRotation(ev); continue; }
+    if (prog >= 1){ F.i++; F.tickStart += dur; F.impact = false; if (ev.slot === F.n - 1) endRotation(ev); continue; }
     // диск довернулся к такту: разгон в удар и короткая отдача назад
     const a0 = -(F.i - 1) * step, a1 = -F.i * step;
     if (F.i === 0) D.ang = 0;
     else if (prog < VIEW.IMPACT_AT) D.ang = lerp(a0, a1, easeIn(prog / VIEW.IMPACT_AT));
     else D.ang = a1 + step * 0.09 * Math.exp(-(prog - VIEW.IMPACT_AT) * 9) * Math.sin((prog - VIEW.IMPACT_AT) * 14);
-    F.press = Math.min(boss.limit, F.i + prog);
+    F.press = Math.min(F.limit, F.i + prog);
     break;
   }
   if (G.phase !== 'fight') return;
-  D.cy = L.cy0 + (F.press / boss.limit) * L.travel;
+  D.cy = L.cy0 + (F.press / F.limit) * L.travel;
   B.kerf = lerp(B.kerf, B.kerfT, 1 - Math.exp(-dt / 100));
   B.y = contactY(B.kerf);
-  Snd.motorSet(clamp(F.i / boss.limit * 1.6, 0, 1), G.fast);
+  Snd.motorSet(clamp(F.i / F.limit * 1.6, 0, 1), G.fast);
   // пламя по кромке пропила, пока горит
   if (B.burn > 0.3 && frnd() < dt / 30){ const an = Math.PI + frnd() * Math.PI, fx = L.cx + Math.cos(an) * L.Rc, fy = D.cy + Math.sin(an) * L.Rc; if (fy > B.y && fy < B.y + L.bossH) part({ k: 'flame', x: fx, y: fy, vx: fr(-20, 20), vy: fr(-150, -70), size: fr(5, 10), life: fr(260, 480), g: -220 }); }
   if (B.frost > 0.5 && frnd() < dt / 160) part({ k: 'shard', x: L.cx + fr(-140, 140), y: B.y + fr(8, L.bossH - 8), vx: 0, vy: 14, size: 3.5, col: '#fff', life: 500, g: 0, vr: 3 });
@@ -2098,7 +2261,7 @@ function drawDemo(c){
   B.y = L.bossTop0 + Math.sin(t / 60) * 1.1; B.drawY = B.y; B.carve = true; B.hpShown = B.boss.hp; B.mood = Math.sin(t / 2300) * 1.15; B.hurt = 0;
   drawCarriage(c); composeBoss(B);
   c.drawImage(B.comp, L.cx - L.bossW / 2 - B.pad, B.drawY - B.pad, B.comp.width / pr, B.comp.height / pr);
-  drawDisc(c, DEMO_DISC, { noShields: true });
+  drawDisc(c, DEMO_DISC, { demo: true });
   c.restore();
 }
 // --- кадр: отрисовка ---
@@ -2111,7 +2274,7 @@ function render(){
   const run = G.run;
   if (!run || !G.B){ drawDemo(ctx); return; }   // заставка под меню
   const F = G.F, D = G.D, B = G.B, dtv = Math.min(G.dtVis || 16, 50);
-  const danger = F && G.phase === 'fight' ? clamp((F.press / F.boss.limit - 0.55) / 0.45, 0, 1) : G.phase === 'broke' ? 1 : 0;
+  const danger = F && G.phase === 'fight' ? clamp((F.press / F.limit - 0.55) / 0.45, 0, 1) : G.phase === 'broke' ? 1 : 0;
   ctx.save();
   if (G.shake > 0.3) ctx.translate(fr(-1, 1) * G.shake, fr(-1, 1) * G.shake);
   drawRedLine(ctx, danger);
@@ -2123,7 +2286,7 @@ function render(){
     for (const sx of [-1, 1]){
       ctx.save(); ctx.translate(sx * off, drop); ctx.translate(L.cx, D.cy); ctx.rotate(sx * age * 0.0005); ctx.translate(-L.cx, -D.cy);
       ctx.beginPath(); ctx.rect(sx < 0 ? L.cx - 400 : L.cx, D.cy - 400, 400, 800); ctx.clip();
-      drawDisc(ctx, run.disc, { noShields: true }); ctx.restore();
+      drawDisc(ctx, run.disc); ctx.restore();
     }
     ctx.strokeStyle = INK; ctx.lineWidth = 4; ctx.lineJoin = 'round'; ctx.beginPath(); ctx.moveTo(L.cx, D.cy - L.Rb); ctx.lineTo(L.cx - 8, D.cy - 30); ctx.lineTo(L.cx + 6, D.cy + 10); ctx.lineTo(L.cx - 5, D.cy + L.Rb); ctx.globalAlpha = clamp(1 - age / 300, 0, 1); ctx.stroke(); ctx.globalAlpha = 1;
   } else {
@@ -2132,22 +2295,22 @@ function render(){
     else drawDisc(ctx, run.disc);
   }
   if (G.phase === 'build'){
-    const P = G.pv;
-    if (P && G.t >= P.at && P.i <= CFG.SLOTS && G.t - P.at < CFG.SLOTS * VIEW.PV_STEP + 120){          // огонёк бежит по ободу по часовой от красной метки
-      const f = (G.t - P.at) / VIEW.PV_STEP - 0.5, a = slotAngle(0) + f * TAU / CFG.SLOTS, x = L.cx + Math.cos(a) * (L.Rb + 2), y = D.cy + Math.sin(a) * (L.Rb + 2);
+    const P = G.pv, PN = run.disc.length;
+    if (P && G.t >= P.at && P.i <= PN && G.t - P.at < PN * VIEW.PV_STEP + 120){          // огонёк бежит по ободу по часовой от красной стрелки
+      const f = (G.t - P.at) / VIEW.PV_STEP - 0.5, a = slotAngle(0) + f * TAU / PN, x = L.cx + Math.cos(a) * (L.Rb + 2), y = D.cy + Math.sin(a) * (L.Rb + 2);
       ctx.save(); ctx.shadowColor = '#fff'; ctx.shadowBlur = 14 * DPR; ctx.fillStyle = '#fff6c9'; ctx.beginPath(); ctx.arc(x, y, 5, 0, TAU); ctx.fill();
       ctx.strokeStyle = 'rgba(255,246,201,0.5)'; ctx.lineWidth = 4; ctx.lineCap = 'round'; ctx.beginPath(); ctx.arc(L.cx, D.cy, L.Rb + 2, a - 0.5, a); ctx.stroke(); ctx.restore();
     }
-    drawLinks(ctx); drawTargets(ctx);
+    drawLinks(ctx); drawTargets(ctx); drawBanner(ctx);
   }
   if (F && G.phase === 'fight'){
     // иней ждёт зуб: плашка «×3» едет вместе с ним
     if (F.frostDst >= 0 && B.frost > 0.2){ const p = slotPos(F.frostDst, L.Rt + 16 * L.ts); if (F.frostBad) crossMark(ctx, p.x, p.y, PAL.danger); else pill(ctx, p.x, p.y, '×' + F.frostMult, '#8fe3ff', INK, 14); }
-    if (F.link && G.t < F.link.until){ ctx.globalAlpha = clamp((F.link.until - G.t) / 200, 0, 1); arcLink(ctx, F.link.from, F.link.to, L.Rb * 0.62, F.link.col, 7); ctx.globalAlpha = 1; }
+    if (F.link && G.t < F.link.until){ ctx.globalAlpha = clamp((F.link.until - G.t) / 200, 0, 1); arcLink(ctx, F.link.from, F.link.to, L.Rb * 0.58, F.link.col, 7); ctx.globalAlpha = 1; }
   }
   drawPieces(ctx, dtv); drawParts(ctx, dtv); drawNums(ctx);
   ctx.restore();
-  drawBossChips(ctx);
+  drawTopLine(ctx);
   drawTray(ctx); drawInfo(ctx); drawDrag(ctx); drawTutorial(ctx);
   if (G.flash > 0.02){ ctx.globalAlpha = Math.min(0.9, G.flash); ctx.fillStyle = G.flashCol || '#fff'; ctx.fillRect(0, 0, W, H); ctx.globalAlpha = 1; }
 }
@@ -2155,7 +2318,7 @@ function render(){
 function drawTargets(c){
   const src = G.drag && G.drag.live ? G.drag : G.sel; if (!src && !(G.tut && (G.tut.step === 'pick' || G.tut.step === 'move'))) return;
   const pulse = 0.5 + 0.5 * Math.sin(G.t / 150);
-  for (let i = 0; i < CFG.SLOTS; i++){
+  for (let i = 0; i < G.run.disc.length; i++){
     let kind = null;
     if (src){
       if (src.src === 'offer') kind = pickKind(G.run, src.i, i); else kind = moveKind(G.run, src.i, i);
@@ -2183,7 +2346,6 @@ function drawTutorial(c){
   let a = null, b = null;
   if (T.step === 'pick'){ const r = offerRect(T.oi); a = { x: r.x + r.w / 2, y: r.y + 42 }; const p = slotPos(T.slot, L.Rb + 10 * L.ts); b = { x: p.x, y: p.y }; }
   else if (T.step === 'move'){ const p = slotPos(T.from, L.Rb + 10 * L.ts), q = slotPos(T.to, L.Rb + 10 * L.ts); a = { x: p.x, y: p.y }; b = { x: q.x, y: q.y }; }
-  else if (T.step === 'offer'){ const r0 = offerRect(0), r2 = offerRect(G.run.offers.length - 1), kx = 0.5 + 0.5 * Math.sin(G.t / 520); drawHand(c, lerp(r0.x + r0.w / 2, r2.x + r2.w / 2, kx), r0.y + 52, 0); return; }
   else if (T.step === 'fight'){ drawHand(c, L.cx + 36 + nud, H - 30 + Math.sin(G.t / 180) * 7, Math.sin(G.t / 180) > 0.6 ? 1 : 0); return; }
   if (!a) return;
   // появилась → нажала → ведёт зуб → отпустила
@@ -2228,9 +2390,9 @@ function goto(screen){
   if (screen === 'shop'){
     const PERK_IC = {
       reroll: '<svg viewBox="0 0 24 24" width="38" height="38"><rect x="3" y="3" width="18" height="18" rx="4.5" fill="none" stroke="currentColor" stroke-width="2.6"/><circle cx="8.3" cy="8.3" r="1.8" fill="currentColor"/><circle cx="12" cy="12" r="1.8" fill="currentColor"/><circle cx="15.7" cy="15.7" r="1.8" fill="currentColor"/></svg>',
-      fourth: '<img src="assets/tooth-steel.webp" alt=""><i>+1</i>', spare: '<img src="assets/disc-classic.webp" alt=""><i>+1</i>' };
+      fourth: '<img src="assets/tooth-steel.webp" alt=""><i>+1</i>', spare: '<img src="' + discIcon('classic') + '" alt=""><i>+1</i>' };
     const row = (it) => {
-      const ic = it.kind === 'tooth' ? `<img src="assets/tooth-${it.id}.webp" alt="">` : it.kind === 'disc' ? `<img src="assets/disc-${it.id}.webp" alt="">` : PERK_IC[it.id];
+      const ic = it.kind === 'tooth' ? `<img src="assets/tooth-${it.id}.webp" alt="">` : it.kind === 'disc' ? `<img src="${discIcon(it.id)}" alt="">` : PERK_IC[it.id];
       let btn;
       if (!it.owned) btn = `<button class="${meta.dust >= it.cost ? 'primary' : ''}" data-act="buy" data-kind="${it.kind}" data-id="${it.id}" ${meta.dust >= it.cost ? '' : 'disabled'}>${dustI}${it.cost}</button>`;
       else if (it.kind === 'disc') btn = it.active ? '<button disabled>стоит</button>' : `<button data-act="disc" data-id="${it.id}">поставить</button>`;
@@ -2239,21 +2401,24 @@ function goto(screen){
     };
     const items = shopList(meta), sec = (title, kind) => `<h3>${title}</h3>` + items.filter(x => x.kind === kind).map(row).join('');
     card.innerHTML = `<h2>Мастерская</h2><p class="dustline">Опилки: <span class="dust">${dustI}${meta.dust}</span>${live ? ' · покупки сработают в следующем забеге' : ''}</p>`
-      + sec('Зубья в колоду', 'tooth') + sec('Улучшения забега', 'perk') + sec('Диски', 'disc')
+      + sec('Зубья в колоду', 'tooth') + sec('Улучшения забега', 'perk') + sec('Пилы', 'disc')
       + (G.save.unlockAll ? '<button class="cheat" data-act="dust">Чит: +300 опилок</button>' : '')
       + `<div class="row" style="margin-top:12px"><button class="primary" data-act="${live ? 'resume' : 'menu'}">Готово</button></div>`;
   }
-  if (screen === 'help') card.innerHTML = `<h2>Как играть</h2>
-    <ul><li>Перед глыбой возьми <b>один зуб</b> из предложенных и поставь в гнездо. Зубья можно <b>переставлять</b> перетаскиванием.</li>
-    <li>В бою диск пилит сам. Зубья кусают <b>по часовой</b>, начиная с красной метки.</li>
-    <li><b>Лёд</b> морозит: следующий укус втрое. <b>Огонь</b> сразу за льдом — пар, впустую.</li>
-    <li><b>Огонь</b> поджигает дерево на 4 такта. Иней гасит пламя.</li>
-    <li><b>Молот</b> колет хрупкое вдвое. <b>Сверло</b> проходит броню и скобы.</li>
-    <li>Одинаковый зуб в то же гнездо — <b>уровень выше</b>. Два одинаковых зуба на диске тоже сливаются.</li>
-    <li><b>Цифра над зубом</b> — сколько он укусит за оборот. Под диском — свойства глыбы и зубья, которые её берут.</li>
-    <li>Не допилил до <b>красной черты</b> — диск сломан. Глыба ухмыляется — значит, не успеваешь.</li>
-    <li>За каждую распиленную глыбу — <b>опилки</b>. В мастерской на них открываются новые зубья, улучшения и диски.</li></ul>
-    <button class="primary" data-act="${live ? 'resume' : 'menu'}">Понятно</button>`;
+  if (screen === 'help'){
+    // правила — шесть строк; ниже коллекция связок: какие собираются сразу, какие — с зубом из мастерской, какие уже срабатывали в бою
+    const found = G.save.combos || {}, nFound = COMBO_IDS.filter(id => found[id]).length;
+    const comboRow = (id) => { const C = COMBOS[id]; return `<div class="combo${found[id] ? ' found' : ''}"><div class="ct">${C.teeth.slice(-2).map(tp => '<img src="assets/tooth-' + tp + '.webp" alt="">').join('')}</div><div class="tx"><b>${C.name}${found[id] ? ' ✓' : ''}</b><span>${C.desc}</span></div><em class="${C.needs ? 'shop' : ''}">${C.needs ? 'мастерская: ' + TEETH[C.needs].name : 'на старте'}</em></div>`; };
+    card.innerHTML = `<h2>Как играть</h2>
+    <ul><li>Перед глыбой возьми <b>один зуб</b> и поставь в гнездо. Зубья можно <b>переставлять</b>.</li>
+    <li>Зубья кусают <b>по часовой</b> от красной стрелки. Число в центре диска — урон <b>за оборот</b>, над зубом — его доля.</li>
+    <li>На глыбе слева <b>зелёные</b> зубья — ими её брать, справа <b>перечёркнутые</b> — их свойство тут не работает. Щит — броня.</li>
+    <li><b>Золотое гнездо</b> — трещина глыбы: зуб в нём кусает вдвое.</li>
+    <li>Одинаковый зуб в то же гнездо — <b>уровень выше</b>.</li>
+    <li>Не допилил до <b>красной черты</b> — диск сломан. За распиленные глыбы — <b>опилки</b> для мастерской.</li></ul>
+    <h3>Связки · в бою сработало ${nFound} из ${COMBO_IDS.length}</h3>${COMBO_IDS.map(comboRow).join('')}
+    <div class="row" style="margin-top:12px"><button class="primary" data-act="${live ? 'resume' : 'menu'}">Понятно</button></div>`;
+  }
   const dustLine = run ? `<p class="dustline">Опилок за забег: <span class="dust">${dustI}+${run.dust}</span></p>` : '';
   if (screen === 'runwin') card.innerHTML = `<h2>Все глыбы распилены!</h2><p>Тотем пал. Боёв: ${run ? run.fights : 0}, запасных дисков осталось: ${run ? Math.max(0, run.lives - 1) : 0}.</p>${dustLine}
     <div class="row"><button class="primary big" data-act="play">Ещё забег</button>${shopBtn}<button data-act="menu">Меню</button></div>`;
@@ -2277,7 +2442,7 @@ $('card').addEventListener('click', (e) => {
   else if (act === 'disc'){ const m = metaSelectDisc(G.save.meta, el.dataset.id); if (m){ G.save.meta = m; save(); Snd.ui('place'); log('event', 'disc.select', el.dataset.id); } goto('shop'); }
   else if (act === 'dust'){ G.save.meta = metaEarn(G.save.meta, 300); save(); goto('shop'); }
   else if (act === 'unlock' || act === 'relock'){ setUnlockAll(act === 'unlock'); goto('menu'); }
-  else if (act === 'wipe'){ G.save = { muted: G.save.muted, tutorialDone: false, runs: 0, wins: 0, best: 0, unlockAll: false, meta: newMeta() }; save(); G.run = null; G.phase = 'idle'; G.B = null; goto('menu'); }
+  else if (act === 'wipe'){ G.save = { muted: G.save.muted, tutorialDone: false, runs: 0, wins: 0, best: 0, unlockAll: false, combos: {}, meta: newMeta() }; save(); G.run = null; G.phase = 'idle'; G.B = null; goto('menu'); }
   else goto('menu');
 });
 window.addEventListener('hashchange', () => { const h = location.hash.slice(1); if (h === 'game'){ if (!G.run || G.run.over) newRun(); else goto('game'); } else if (h === 'unlock'){ setUnlockAll(true); goto('menu'); } else if (h === 'shop') goto('shop'); else if (h && h !== G.screen) goto(h); });
@@ -2287,10 +2452,11 @@ let down = null;
 function toVirtual(e){ const r = cv.getBoundingClientRect(); return { x: (e.clientX - r.left) / scale, y: (e.clientY - r.top) / scale }; }
 function slotAt(x, y, maxDist){
   let best = -1, bd = maxDist;
-  for (let i = 0; i < CFG.SLOTS; i++){ const p = slotPos(i, L.Rb + 8 * L.ts), d = Math.hypot(p.x - x, p.y - y); if (d < bd){ bd = d; best = i; } }
+  const N = G.run ? G.run.disc.length : slotN();
+  for (let i = 0; i < N; i++){ const p = slotPos(i, L.Rb + 8 * L.ts), d = Math.hypot(p.x - x, p.y - y); if (d < bd){ bd = d; best = i; } }
   if (best < 0){                                    // мимо зубьев, но по диску — гнездо по направлению от центра
     const d = Math.hypot(x - L.cx, y - G.D.cy);
-    if (d > L.Rb * 0.35 && d < L.Rt + 34){ let a = Math.atan2(y - G.D.cy, x - L.cx) - G.D.ang + Math.PI / 2; a = ((a % TAU) + TAU) % TAU; best = Math.round(a / (TAU / CFG.SLOTS)) % CFG.SLOTS; }
+    if (d > L.Rb * 0.35 && d < L.Rt + 34){ let a = Math.atan2(y - G.D.cy, x - L.cx) - G.D.ang + Math.PI / 2; a = ((a % TAU) + TAU) % TAU; best = Math.round(a / (TAU / N)) % N; }
   }
   return best;
 }
@@ -2356,7 +2522,7 @@ document.addEventListener('keydown', (e) => {          // дубли на кла
   if (e.key === 'Enter' || e.key === ' '){ if (G.phase === 'build' && G.screen === 'game') startFight(); else if (G.phase === 'fight') G.fast = true; }
   if (e.key === 'r') doReset(); if (e.key === 'm') goto('menu'); if (e.key === 'n') newRun();
   if (e.key === 'a') window.ZUB_ZA_ZUBOM.auto();
-  if (e.key >= '1' && e.key <= '8' && G.phase === 'build' && G.screen === 'game'){ const s = +e.key - 1; if (G.sel && G.sel.src === 'offer') doPick(G.sel.i, s); else if (G.sel) doMove(G.sel.i, s); else if (G.run.disc[s]) G.sel = { src: 'slot', i: s }; }
+  if (e.key >= '1' && e.key <= '9' && G.phase === 'build' && G.screen === 'game'){ const s = +e.key - 1; if (G.sel && G.sel.src === 'offer') doPick(G.sel.i, s); else if (G.sel) doMove(G.sel.i, s); else if (G.run.disc[s]) G.sel = { src: 'slot', i: s }; }
   if ((e.key === 'q' || e.key === 'w' || e.key === 'e') && offersOpen()) G.sel = { src: 'offer', i: 'qwe'.indexOf(e.key) };
 });
 document.addEventListener('keyup', (e) => { if (e.key === 'Enter' || e.key === ' ') G.fast = false; });
@@ -2383,7 +2549,9 @@ window.ZUB_ZA_ZUBOM = {
     const run = G.run, F = G.F;
     return { screen: G.screen, phase: G.phase, stage: run ? run.stage + 1 : 0, lives: run ? run.lives : 0, over: run ? run.over : false, won: run ? run.won : false,
       boss: run && !run.over ? curBoss(run).id : null, disc: run ? discStr(run.disc) : '', offers: run ? run.offers.slice() : [], picked: run ? run.picked : -1, retry: run ? run.retry : false,
-      tut: G.tut ? G.tut.step : null, fight: F ? { tick: F.i, of: F.ev.length, limit: F.boss.limit, win: F.res.win, hp: Math.round(G.B.hpShown) } : null,
+      tut: G.tut ? G.tut.step : null, fight: F ? { tick: F.i, of: F.ev.length, limit: F.limit, win: F.res.win, hp: Math.round(G.B.hpShown) } : null,
+      slotsN: run ? run.disc.length : 0, total: G.marks ? G.marks.total : 0, combos: G.marks ? G.marks.combos.map(c => c.id) : [], banner: G.banner ? G.banner.id : null, found: Object.keys(G.save.combos || {}),
+      marks: G.marks ? G.marks.slot.map(m => ({ v: m.dmg + m.burn, bad: m.bad, aff: m.aff })) : [],
       tutorialDone: G.save.tutorialDone, errors: G.errors, lastErr: G.lastErr, t: Math.round(G.t),
       dust: G.save.meta.dust, meta: JSON.parse(JSON.stringify(G.save.meta)), discKind: run ? (run.disc.kind || 'classic') : null, rerolls: run ? run.rerolls : 0, runDust: run ? run.dust : 0,
       mood: G.B ? +(G.B.mood || 0).toFixed(2) : 0, art: Object.keys(ART.ok).length };
@@ -2398,7 +2566,8 @@ window.ZUB_ZA_ZUBOM = {
       fightBtn: { x: Math.round(fb.left + fb.width / 2), y: Math.round(fb.top + fb.height / 2), disabled: $('btn-fight').disabled },
       resetBtn: { x: Math.round(rb.left + rb.width / 2), y: Math.round(rb.top + rb.height / 2) },
       bossPt: G.B ? P(L.cx - 110, G.B.y + 50) : null, canvas: { x: r.left, y: r.top, w: r.width, h: r.height },
-      tutTarget: G.tut ? { step: G.tut.step, from: G.tut.from, to: G.tut.to, slot: G.tut.slot, oi: G.tut.oi } : null, shields: G.run && !G.run.over ? curBoss(G.run).shields : [] });
+      tutTarget: G.tut ? { step: G.tut.step, from: G.tut.from, to: G.tut.to, slot: G.tut.slot, oi: G.tut.oi } : null, cracks: G.run && !G.run.over ? curBoss(G.run).cracks : [],
+      plaques: G.run && !G.run.over ? curBoss(G.run).segs.map(segPlaque) : [], affs: G.run && !G.run.over ? G.run.offers.map(tp => bossAffinity(tp, curBoss(G.run))) : [] });
   },
   newRun(opt){ newRun(opt); return this.state(); },
   play(n){ newRun({ stage: Math.max(0, Math.min(CFG.STAGES, n || 1) - 1), tutorial: false }); return this.state(); },   // начать с глыбы n (диск собирает бот)
